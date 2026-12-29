@@ -53,24 +53,110 @@ export function patternsOverlap(a: string, b: string): boolean {
   return false;
 }
 
+/**
+ * Finds the patterns that match a value without testing every pattern: patterns are filed
+ * under the last (or first) few characters of their static text, so a lookup only tests
+ * the handful that could possibly match.
+ */
+class PatternIndex {
+  private static readonly KEY = 3;
+  private bySuffix = new Map<string, [string, Compiled][]>();
+  private byPrefix = new Map<string, [string, Compiled][]>();
+  private unkeyed: [string, Compiled][] = [];
+
+  constructor(patterns: Iterable<[string, Compiled]>) {
+    const file = (
+      map: Map<string, [string, Compiled][]>,
+      key: string,
+      entry: [string, Compiled],
+    ) => {
+      const bucket = map.get(key);
+      if (bucket) bucket.push(entry);
+      else map.set(key, [entry]);
+    };
+    for (const entry of patterns) {
+      const { prefix, suffix } = entry[1];
+      if (suffix.length >= PatternIndex.KEY) {
+        file(this.bySuffix, suffix.slice(-PatternIndex.KEY), entry);
+      } else if (prefix.length >= PatternIndex.KEY) {
+        file(this.byPrefix, prefix.slice(0, PatternIndex.KEY), entry);
+      } else {
+        this.unkeyed.push(entry);
+      }
+    }
+  }
+
+  /** Calls `found` for each matching pattern; stops early if it returns true. */
+  matching(
+    value: string,
+    found: (pattern: string, compiled: Compiled) => boolean | void,
+  ): boolean {
+    const buckets = [
+      this.bySuffix.get(value.slice(-PatternIndex.KEY)),
+      this.byPrefix.get(value.slice(0, PatternIndex.KEY)),
+      this.unkeyed,
+    ];
+    for (const bucket of buckets) {
+      if (!bucket) continue;
+      for (const [pattern, compiled] of bucket) {
+        if (test(compiled, value) && found(pattern, compiled)) return true;
+      }
+    }
+    return false;
+  }
+}
+
+export interface UnusedAttribute extends Location {
+  /** The attribute value; `*` marks parts composed at runtime. */
+  value: string;
+}
+
+/** The parts of `value` that fall on the wildcards of `pattern`. */
+function captures(
+  pattern: string,
+  compiled: Compiled,
+  value: string,
+): string[] {
+  if (!compiled.regex) {
+    return [
+      value.slice(
+        compiled.prefix.length,
+        value.length - compiled.suffix.length,
+      ),
+    ];
+  }
+  const regex = new RegExp(
+    `^${pattern.split(WILD).map(escapeRegex).join("(.*)")}$`,
+    "s",
+  );
+  return regex.exec(value)?.slice(1) ?? [];
+}
+
 export class Corpus {
   readonly exact = new Map<string, Location>();
   readonly vacuous = new Set<string>();
   private patterns = new Map<string, Compiled>();
+  private patternLocations = new Map<string, Location>();
+  private quiet = new Set<string>();
   private loose = new Set<string>();
   private loosePatterns = new Map<string, Compiled>();
   private cache = new Map<string, Tier | null>();
+  private index: PatternIndex | undefined;
 
   constructor(private strict: boolean) {}
 
   add(file: string, facts: SourceFacts) {
+    this.index = undefined;
     for (const [value, line] of facts.exact) {
       if (!this.exact.has(value)) this.exact.set(value, { file, line });
     }
-    for (const pattern of facts.patterns) {
-      if (!this.patterns.has(pattern))
+    for (const [pattern, line] of facts.patterns) {
+      if (!this.patterns.has(pattern)) {
         this.patterns.set(pattern, compile(pattern));
+        this.patternLocations.set(pattern, { file, line });
+      }
     }
+    for (const value of facts.quiet) this.quiet.add(value);
     for (const pattern of facts.vacuous) this.vacuous.add(pattern);
     if (this.strict) return;
     for (const value of facts.loose) this.loose.add(value);
@@ -84,6 +170,59 @@ export class Corpus {
   addDeclared(value: string) {
     if (value.includes(WILD)) this.patterns.set(value, compile(value));
     else this.exact.set(value, { file: "config", line: 0 });
+    this.index = undefined;
+  }
+
+  private patternIndex(): PatternIndex {
+    return (this.index ??= new PatternIndex(this.patterns));
+  }
+
+  /**
+   * Test attributes in source that no selector asks for.
+   *
+   * A value counts as used when a selector names it, when a wildcard selector covers it, or
+   * when it is the variable part of a composed attribute that a selector names: with a card
+   * rendering `*-card`, the selector `revenue-card` uses both `*-card` and `revenue`.
+   */
+  unused(literals: Set<string>, wildcards: Set<string>): UnusedAttribute[] {
+    const composed = new Set<string>();
+    const usedPatterns = new Set<string>();
+    const index = this.patternIndex();
+    for (const selector of literals) {
+      index.matching(selector, (pattern, compiled) => {
+        usedPatterns.add(pattern);
+        for (const part of captures(pattern, compiled, selector)) {
+          composed.add(part);
+        }
+      });
+    }
+    for (const pattern of this.patterns.keys()) {
+      if (usedPatterns.has(pattern)) continue;
+      for (const selector of wildcards) {
+        if (patternsOverlap(selector, pattern)) {
+          usedPatterns.add(pattern);
+          break;
+        }
+      }
+    }
+
+    const wildcardIndex = new PatternIndex(
+      [...wildcards].map((wildcard) => [wildcard, compile(wildcard)]),
+    );
+    const unused: UnusedAttribute[] = [];
+    for (const [value, location] of this.exact) {
+      if (location.file === "config" || this.quiet.has(value)) continue;
+      if (literals.has(value) || composed.has(value)) continue;
+      if (wildcardIndex.matching(value, () => true)) continue;
+      unused.push({ value, ...location });
+    }
+    for (const [pattern, location] of this.patternLocations) {
+      if (usedPatterns.has(pattern) || this.quiet.has(pattern)) continue;
+      unused.push({ value: pattern, ...location });
+    }
+    return unused.sort((a, b) =>
+      a.file === b.file ? a.line - b.line : a.file < b.file ? -1 : 1,
+    );
   }
 
   /** How (if at all) the source can produce this selector. */
@@ -99,8 +238,7 @@ export class Corpus {
 
   private matchLiteral(selector: string): Tier | null {
     if (this.exact.has(selector)) return "exact";
-    for (const pattern of this.patterns.values())
-      if (test(pattern, selector)) return "pattern";
+    if (this.patternIndex().matching(selector, () => true)) return "pattern";
     if (this.loose.has(selector)) return "loose";
     for (const pattern of this.loosePatterns.values())
       if (test(pattern, selector)) return "loose";

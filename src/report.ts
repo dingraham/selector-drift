@@ -76,6 +76,36 @@ export function formatReport(
     );
   }
 
+  const unusedIsError = result.unusedMode === "error";
+  if (result.unused.length && (unusedIsError || options.verbose)) {
+    const heading = `${plural(result.unused.length, "test attribute")} in source not selected by any test`;
+    lines.push(unusedIsError ? red(bold(`✖ ${heading}`)) : yellow(heading), "");
+    const places = result.unused.map(
+      (attribute) => `${attribute.file}:${attribute.line}`,
+    );
+    const width = Math.min(
+      60,
+      Math.max(...places.map((place) => place.length)),
+    );
+    result.unused.forEach((attribute, index) => {
+      lines.push(`  ${cyan(places[index]!.padEnd(width))}  ${attribute.value}`);
+    });
+    lines.push("");
+    if (result.skipped.length) {
+      lines.push(
+        dim(
+          `  ${plural(result.skipped.length, "selector")} could not be resolved, so some of these may be in use.`,
+        ),
+      );
+    }
+    lines.push(
+      dim(
+        "  Remove the attribute, or keep it with a selector-check-ignore comment on its line.",
+      ),
+      "",
+    );
+  }
+
   if (options.verbose && result.skipped.length) {
     lines.push(
       yellow(
@@ -116,6 +146,13 @@ export function formatReport(
         (stats.ignored ? ` · ${stats.ignored} ignored` : "") +
         (!options.verbose && stats.skipped ? " (--verbose to list)" : ""),
     ),
+    ...(stats.unused && !unusedIsError && !options.verbose
+      ? [
+          dim(
+            `${plural(stats.unused, "test attribute")} in source not selected by any test (--verbose to list)`,
+          ),
+        ]
+      : []),
     dim(
       `Done in ${stats.ms}ms` +
         (stats.cacheHits + stats.cacheMisses

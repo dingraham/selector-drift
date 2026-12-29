@@ -35,7 +35,15 @@ export interface Config {
   extraPatterns?: string[];
   /** Only accept values found on a test attribute; ignore other strings in source. */
   strict?: boolean;
+  /**
+   * What to do about test attributes in source that no test selects:
+   * `"warn"` (default) counts them in the summary, `"error"` fails the check,
+   * `"off"` doesn't look.
+   */
+  unused?: UnusedMode;
 }
+
+export type UnusedMode = "off" | "warn" | "error";
 
 export interface ResolvedConfig {
   cwd: string;
@@ -50,6 +58,7 @@ export interface ResolvedConfig {
   ignore: string[];
   extraPatterns: string[];
   strict: boolean;
+  unused: UnusedMode;
   detected: { tests: string; source: string };
 }
 
@@ -93,6 +102,7 @@ const KNOWN_KEYS = new Set([
   "ignore",
   "extraPatterns",
   "strict",
+  "unused",
 ]);
 
 interface Preset {
@@ -327,6 +337,11 @@ export async function loadConfig(
     );
   }
 
+  const unused = config.unused ?? "warn";
+  if (!["off", "warn", "error"].includes(unused)) {
+    throw new ConfigError('"unused" must be "off", "warn" or "error".');
+  }
+
   return {
     cwd,
     configFile,
@@ -348,6 +363,7 @@ export async function loadConfig(
     ignore: config.ignore ?? [],
     extraPatterns: config.extraPatterns ?? [],
     strict: config.strict ?? false,
+    unused,
     detected: {
       tests: config.tests ? "custom" : names(testPresets),
       source: config.source ? "custom" : names(sourcePresets),

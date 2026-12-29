@@ -216,19 +216,62 @@ and computed values before they reach the markup. It keeps the check from failin
 the app really does render. Use `--strict` to turn it off if your values are always written on the
 attribute.
 
+## Unused test attributes
+
+The check also runs in the other direction: it reports test attributes in your source that no
+test selects.
+
+```
+3 test attributes in source not selected by any test
+
+  src/components/Filters.tsx:2   filter-all
+  src/components/TodoItem.tsx:4  todo-toggle
+  src/components/Card.tsx:8      *-card-title
+```
+
+By default this is information, not a failure. The summary shows the count, `--verbose` lists
+them, and the exit code is unaffected. Choose how strict to be with `--unused` or the `unused`
+option:
+
+| Mode             | What happens                                                 |
+| ---------------- | ------------------------------------------------------------ |
+| `warn` (default) | Counted in the summary, listed with `--verbose`, never fails |
+| `error`          | Listed, and the check fails                                  |
+| `off`            | Not looked for                                               |
+
+It is not a failure by default because an unused attribute is rarely a bug, and most projects
+have many of them the first time they run this: attributes used only by unit tests, by another
+test suite, or by an analytics script. Once the list is clean, `unused: "error"` keeps it that
+way.
+
+A value counts as used when a test names it, when a partly dynamic selector covers it
+(`row-*` covers `row-1`), or when it is the variable part of a composed attribute a test names:
+if a card renders `*-card`, the selector `revenue-card` uses both `*-card` and `revenue`.
+
+To keep an attribute that tests don't select, mark it where it is written:
+
+```html
+<!-- selector-check-ignore: read by the analytics script -->
+<button data-test="checkout-cta">Buy</button>
+```
+
+The `ignore` option applies here too, so `ignore: ["analytics-*"]` covers a whole family.
+
 ## Options
 
 ```
 -c, --config <file>   Config file (default: selector-check.config.{mjs,js,cjs,json})
     --cwd <dir>       Project root (default: current directory)
     --strict          Only accept values written on a test attribute
-    --verbose         List skipped (fully dynamic) selectors
+    --unused <mode>   Test attributes no test selects: warn (default), error or off
+    --verbose         List skipped (fully dynamic) selectors and unused attributes
     --json            Print the result as JSON
     --no-cache        Analyse every file again
     --max-time <ms>   Give up after this long and exit 0
 ```
 
-Exit codes: `0` every selector was found, `1` at least one is missing, `2` configuration error.
+Exit codes: `0` every selector was found, `1` at least one is missing (or an attribute is
+unused, with `--unused error`), `2` configuration error.
 
 `--json` prints the full result (findings with file, line, column and suggestion, plus the
 statistics) for tools that post review comments or build their own report.
@@ -267,6 +310,9 @@ export default defineConfig({
   ignore: ["legacy-*"],
 
   strict: false,
+
+  // Test attributes in source that no test selects: "warn", "error" or "off"
+  unused: "warn",
 });
 ```
 
@@ -349,6 +395,9 @@ That means it can miss some drift:
 - **Tests in languages other than JavaScript and TypeScript are read as text.** Helpers are not
   detected and constants are not followed there; see
   [the section above](#tests-in-java-python-c-or-another-language).
+- **The unused list is advisory.** "Used" means used by the test files this tool reads. If a
+  selector could not be resolved (it is counted as skipped), the attribute it selects may be
+  listed as unused; the report says so when that can have happened.
 - **Component tests that render their own markup** are not meant to be checked. A unit test that
   renders `<div data-testid="x" />` inline and then queries for `x` would be reported, because
   test files are not source. Keep such files out of `tests`.

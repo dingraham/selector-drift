@@ -10,12 +10,16 @@
  *               selectors the app really does render. `--strict` turns this tier off.
  */
 import { camelCase, namesPattern } from "./css.js";
+import { IGNORE_MARKER } from "./extract-tests.js";
 import { WILD, collapse, isPureWildcard } from "./sym.js";
 
 export interface SourceFacts {
   /** [value, line] */
   exact: [string, number][];
-  patterns: string[];
+  /** [pattern, line] */
+  patterns: [string, number][];
+  /** Attributes marked `selector-check-ignore`: rendered, but never reported as unused. */
+  quiet: string[];
   /** Attribute patterns with too little static text to match on (e.g. `*-*`). */
   vacuous: string[];
   loose: string[];
@@ -161,8 +165,10 @@ function stringConstants(
         continue; // `'a' + b`, `'a'.toUpperCase()`: not a plain string
       }
       const values = (constants[match[2]!] ??= []);
-      values.push(literal.value);
-      if (!isFixed(match)) values.push(WILD);
+      const fixed = isFixed(match);
+      // An empty default (`@Input() dataTest = ''`) says nothing about what gets rendered
+      if (literal.value || fixed) values.push(literal.value);
+      if (!fixed) values.push(WILD);
     }
   };
   collect(CONSTANT, (match) => match[1] === "const");
@@ -194,7 +200,9 @@ export function extractSource(
   isScript = false,
 ): SourceFacts {
   const exact = new Map<string, number>();
-  const patterns = new Set<string>();
+  const patterns = new Map<string, number>();
+  const quiet = new Set<string>();
+  const hasIgnores = text.includes(IGNORE_MARKER);
   const vacuous = new Set<string>();
   const loose = new Set<string>();
   const loosePatterns = new Set<string>();
@@ -225,9 +233,17 @@ export function extractSource(
     if (!value.includes(WILD)) {
       if (!exact.has(value)) exact.set(value, lineOf(offset));
     } else if (hasAnchor(value)) {
-      patterns.add(value);
+      if (!patterns.has(value)) patterns.set(value, lineOf(offset));
     } else {
       vacuous.add(value);
+      return;
+    }
+    if (hasIgnores) {
+      // The marker on the attribute's line, or the line above it
+      const line = lineOf(offset);
+      const from = lineStarts![Math.max(0, line - 2)]!;
+      const to = lineStarts![line] ?? text.length;
+      if (text.slice(from, to).includes(IGNORE_MARKER)) quiet.add(value);
     }
   };
 
@@ -279,6 +295,7 @@ export function extractSource(
   return {
     exact: [...exact],
     patterns: [...patterns],
+    quiet: [...quiet],
     vacuous: [...vacuous],
     loose: [...loose],
     loosePatterns: [...loosePatterns],

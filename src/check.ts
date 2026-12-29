@@ -7,6 +7,7 @@ import {
   loadConfig,
   type Config,
   type ResolvedConfig,
+  type UnusedMode,
 } from "./config.js";
 import { cssMatchers } from "./css.js";
 import {
@@ -26,7 +27,7 @@ import {
 import { analyzeText, textMatchers } from "./extract-text.js";
 import { listFiles, matcher, type FileEntry } from "./files.js";
 import { UseResolver } from "./link.js";
-import { Corpus, type Tier } from "./match.js";
+import { Corpus, type Tier, type UnusedAttribute } from "./match.js";
 import {
   DYN,
   Linker,
@@ -69,6 +70,10 @@ export interface CheckResult {
   skipped: UseSite[];
   /** Attribute patterns in source that are too dynamic to match against, e.g. `*-*`. */
   vacuousPatterns: string[];
+  /** Test attributes in source that no test selects. Empty when `unused` is "off". */
+  unused: UnusedAttribute[];
+  /** Whether unused attributes fail the check ("error"), are reported ("warn"), or neither. */
+  unusedMode: UnusedMode;
   stats: {
     testFiles: number;
     sourceFiles: number;
@@ -80,6 +85,7 @@ export interface CheckResult {
     missing: number;
     skipped: number;
     ignored: number;
+    unused: number;
     cacheHits: number;
     cacheMisses: number;
     ms: number;
@@ -272,6 +278,9 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
   const missing: Finding[] = [];
   const skipped: UseSite[] = [];
   const distinct = new Set<string>();
+  // Everything tests ask for, whether or not it was found: the input to the unused check
+  const askedLiterals = new Set<string>();
+  const askedWildcards = new Set<string>();
   let uses = 0;
   let ignoredCount = 0;
 
@@ -287,6 +296,7 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
         continue;
       }
       for (const value of checkable) {
+        (value.includes(WILD) ? askedWildcards : askedLiterals).add(value);
         const shown = display(value);
         if (ignored.some((regex) => regex.test(shown))) {
           ignoredCount++;
@@ -310,6 +320,20 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
     }
   }
 
+  const unused =
+    config.unused === "off"
+      ? []
+      : corpus
+          .unused(askedLiterals, askedWildcards)
+          .map((attribute) => ({
+            ...attribute,
+            value: display(attribute.value),
+          }))
+          .filter(
+            (attribute) =>
+              !ignored.some((regex) => regex.test(attribute.value)),
+          );
+
   cache.save();
   const byPosition = (a: UseSite, b: UseSite) =>
     a.file === b.file
@@ -319,10 +343,13 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
         : 1;
 
   return {
-    ok: missing.length === 0,
+    ok:
+      missing.length === 0 && !(config.unused === "error" && unused.length > 0),
     missing: missing.sort(byPosition),
     skipped: skipped.sort(byPosition),
     vacuousPatterns: [...corpus.vacuous].map(display).sort(),
+    unused,
+    unusedMode: config.unused,
     stats: {
       testFiles: testEntries.length,
       sourceFiles: sourceEntries.length,
@@ -332,6 +359,7 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
       missing: missing.length,
       skipped: skipped.length,
       ignored: ignoredCount,
+      unused: unused.length,
       cacheHits: cache.hits,
       cacheMisses: cache.misses,
       ms: Math.round(performance.now() - started),

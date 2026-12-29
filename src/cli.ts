@@ -13,7 +13,8 @@ Options
   -c, --config <file>   Config file (default: selector-check.config.{mjs,js,cjs,json})
       --cwd <dir>       Project root (default: current directory)
       --strict          Only accept values written on a test attribute
-      --verbose         List skipped (fully dynamic) selectors
+      --unused <mode>   Test attributes no test selects: warn (default), error or off
+      --verbose         List skipped (fully dynamic) selectors and unused attributes
       --json            Print the result as JSON
       --no-cache        Analyse every file again
       --max-time <ms>   Give up after this long and exit 0 (for pre-commit hooks)
@@ -22,7 +23,7 @@ Options
 
 Exit codes
   0  every selector was found (or --max-time ran out)
-  1  at least one selector is missing from source
+  1  at least one selector is missing from source (or unused, with --unused error)
   2  configuration or usage error`;
 
 /** Runs the CLI and returns the process exit code. */
@@ -37,6 +38,7 @@ export async function main(argv: string[]): Promise<number> {
         config: { type: "string", short: "c" },
         cwd: { type: "string" },
         strict: { type: "boolean" },
+        unused: { type: "string" },
         verbose: { type: "boolean" },
         json: { type: "boolean" },
         "no-cache": { type: "boolean" },
@@ -76,6 +78,7 @@ export async function main(argv: string[]): Promise<number> {
       maxTime,
       // Only override the config file when the flag is actually given
       strict: flags.strict || undefined,
+      unused: flags.unused as "off" | "warn" | "error" | undefined,
     });
     if (flags.json) {
       console.log(JSON.stringify(result, null, 2));
