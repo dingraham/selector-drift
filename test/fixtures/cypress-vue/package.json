@@ -1,0 +1,10 @@
+{
+  "name": "fixture-cypress-vue",
+  "private": true,
+  "dependencies": {
+    "vue": "^3.5.0"
+  },
+  "devDependencies": {
+    "cypress": "^14.0.0"
+  }
+}

@@ -1,0 +1,1008 @@
+/**
+ * Test-file extraction: turns one parsed test file into JSON facts, looking at nothing but
+ * that file. Cross-file resolution happens later, in link.ts.
+ *
+ * Phase A (`analyze`) collects module-scope declarations, imports, raw attribute selectors
+ * (`'[data-test="x"]'`) and the helper functions that wrap them.
+ * Phase B (`extractCalls`) collects calls to known helpers; it runs once the helper names
+ * from every file are known.
+ */
+import type { CssMatchers } from "./css.js";
+import {
+  DYN,
+  alt,
+  cat,
+  type ModuleFacts,
+  type Param,
+  type Sym,
+} from "./sym.js";
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Node = any;
+
+/** What a use site asks for: a raw CSS string, or a call to a selector helper. */
+export type Body =
+  | { css: Sym }
+  /** m: 0 = bare call `el()`, 1 = method call `page.el()`, 2 = Cypress chain `cy.el()` */
+  | { h: string; a: Sym[]; m: 0 | 1 | 2 };
+
+export interface Use {
+  /** line, column (1-based) and source snippet */
+  l: number;
+  c: number;
+  t: string;
+  b: Body;
+}
+
+/** A function that forwards one of its parameters into a selector. */
+export interface HelperDef {
+  n: string;
+  ps: Param[];
+  /** How many leading parameters call sites don't pass (Cypress `prevSubject`). */
+  off: number;
+  st: "bare" | "member" | "command";
+  /** Declared at module scope (importable) rather than inside another function. */
+  top: boolean;
+  /** Identifies the function, so several uses inside one function count as one helper. */
+  id: number;
+  b: Body;
+}
+
+export interface TestFacts extends ModuleFacts {
+  uses: Use[];
+  defs: HelperDef[];
+  /** Names this file calls with arguments; a cheap filter for phase B. */
+  callees: string[];
+  /** Names of methods and function-valued properties declared here. */
+  methods: string[];
+  /** Helper names phase B has already looked for in this file. */
+  scanned: string[];
+  calls: Use[];
+  wdefs: HelperDef[];
+}
+
+export interface Parsed {
+  program: Node;
+  text: string;
+  lineStarts: number[];
+  calls: Node[];
+  hasIgnores: boolean;
+}
+
+export const IGNORE_MARKER = "selector-check-ignore";
+
+const ITERATORS = new Set([
+  "forEach",
+  "map",
+  "filter",
+  "some",
+  "every",
+  "find",
+  "flatMap",
+]);
+
+/**
+ * Framework method names that are never auto-detected as helper methods, so a page object
+ * with a `get(name)` method can't turn every `x.get(...)` into a selector check.
+ */
+const RESERVED = new Set([
+  "get",
+  "find",
+  "contains",
+  "within",
+  "click",
+  "type",
+  "should",
+  "and",
+  "then",
+  "each",
+  "wrap",
+  "visit",
+  "request",
+  "intercept",
+  "filter",
+  "children",
+  "parent",
+  "parents",
+  "closest",
+  "eq",
+  "first",
+  "last",
+  "not",
+  "select",
+  "check",
+  "uncheck",
+  "clear",
+  "its",
+  "invoke",
+  "as",
+  "wait",
+  "locator",
+  "getByTestId",
+  "getByRole",
+  "getByText",
+  "fill",
+  "press",
+  "waitForSelector",
+  "querySelector",
+  "querySelectorAll",
+  "$",
+  "$$",
+  "findElement",
+  "findElements",
+  "expect",
+  "it",
+  "test",
+  "describe",
+  "context",
+  "before",
+  "after",
+  "beforeEach",
+  "afterEach",
+]);
+
+const SKIP_KEYS = new Set([
+  "parent",
+  "typeAnnotation",
+  "typeParameters",
+  "typeArguments",
+  "returnType",
+  "decorators",
+  "implements",
+]);
+
+const isFunction = (node: Node) =>
+  node.type === "ArrowFunctionExpression" ||
+  node.type === "FunctionExpression" ||
+  node.type === "FunctionDeclaration";
+
+const keyName = (key: Node): string | undefined =>
+  key?.type === "Identifier"
+    ? key.name
+    : key?.type === "Literal" &&
+        (typeof key.value === "string" || typeof key.value === "number")
+      ? String(key.value)
+      : undefined;
+
+/** Strips wrappers that don't change the value. */
+function unwrap(node: Node): Node {
+  while (
+    node &&
+    (node.type === "ParenthesizedExpression" ||
+      node.type === "TSAsExpression" ||
+      node.type === "TSSatisfiesExpression" ||
+      node.type === "TSNonNullExpression" ||
+      node.type === "TSTypeAssertion" ||
+      node.type === "ChainExpression")
+  ) {
+    node = node.expression;
+  }
+  return node;
+}
+
+/** Links every node to its parent and collects call expressions in one pass. */
+export function prepare(program: Node, text: string): Parsed {
+  const calls: Node[] = [];
+  const stack: Node[] = [program];
+  while (stack.length) {
+    const node = stack.pop();
+    if (node.type === "CallExpression") calls.push(node);
+    for (const key in node) {
+      if (SKIP_KEYS.has(key)) continue;
+      const value = node[key];
+      if (!value || typeof value !== "object") continue;
+      if (Array.isArray(value)) {
+        for (const child of value) {
+          if (child && typeof child.type === "string") {
+            child.parent = node;
+            stack.push(child);
+          }
+        }
+      } else if (typeof value.type === "string") {
+        value.parent = node;
+        stack.push(value);
+      }
+    }
+  }
+  const lineStarts = [0];
+  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1))
+    lineStarts.push(i + 1);
+  return {
+    program,
+    text,
+    lineStarts,
+    calls,
+    hasIgnores: text.includes(IGNORE_MARKER),
+  };
+}
+
+function position(parsed: Parsed, offset: number): { l: number; c: number } {
+  const starts = parsed.lineStarts;
+  let low = 0;
+  let high = starts.length - 1;
+  while (low < high) {
+    const mid = (low + high + 1) >> 1;
+    if (starts[mid]! <= offset) low = mid;
+    else high = mid - 1;
+  }
+  return { l: low + 1, c: offset - starts[low]! + 1 };
+}
+
+/** True when the node's line, or the line above it, carries a `selector-check-ignore` comment. */
+function isIgnored(parsed: Parsed, node: Node): boolean {
+  if (!parsed.hasIgnores) return false;
+  const line = position(parsed, node.start).l;
+  const from = parsed.lineStarts[Math.max(0, line - 2)]!;
+  const to = parsed.lineStarts[line] ?? parsed.text.length;
+  return parsed.text.slice(from, to).includes(IGNORE_MARKER);
+}
+
+const snippet = (parsed: Parsed, start: number, end: number) => {
+  const raw = parsed.text.slice(start, end).replace(/\s+/g, " ");
+  return raw.length > 120 ? `${raw.slice(0, 117)}...` : raw;
+};
+
+// ---------------------------------------------------------------------------
+// Lowering: AST expression -> Sym
+// ---------------------------------------------------------------------------
+
+interface LowerState {
+  /** Functions whose parameters the expression reads. */
+  fns: Set<Node>;
+  /** Initializers being lowered, to stop `const a = b; const b = a` cycles. */
+  active: Set<Node>;
+}
+
+const newState = (): LowerState => ({ fns: new Set(), active: new Set() });
+
+const MAX_LOWER_DEPTH = 40;
+
+function lower(node: Node, st: LowerState, depth: number): Sym {
+  if (!node || depth > MAX_LOWER_DEPTH) return DYN;
+  switch (node.type) {
+    case "Literal":
+      if (typeof node.value === "string") return node.value;
+      if (typeof node.value === "number") return String(node.value);
+      return DYN;
+    case "TemplateLiteral": {
+      const parts: Sym[] = [];
+      node.quasis.forEach((quasi: Node, index: number) => {
+        parts.push(quasi.value.cooked ?? quasi.value.raw ?? "");
+        const expression = node.expressions[index];
+        if (expression) parts.push(lower(expression, st, depth + 1));
+      });
+      return cat(parts);
+    }
+    case "BinaryExpression":
+      if (node.operator !== "+") return DYN;
+      return cat([
+        lower(node.left, st, depth + 1),
+        lower(node.right, st, depth + 1),
+      ]);
+    case "LogicalExpression":
+      if (node.operator === "&&") return lower(node.right, st, depth + 1);
+      return alt([
+        lower(node.left, st, depth + 1),
+        lower(node.right, st, depth + 1),
+      ]);
+    case "ConditionalExpression":
+      return alt([
+        lower(node.consequent, st, depth + 1),
+        lower(node.alternate, st, depth + 1),
+      ]);
+    case "ParenthesizedExpression":
+    case "TSAsExpression":
+    case "TSSatisfiesExpression":
+    case "TSNonNullExpression":
+    case "TSTypeAssertion":
+    case "ChainExpression":
+      return lower(node.expression, st, depth + 1);
+    case "AwaitExpression":
+      return lower(node.argument, st, depth + 1);
+    case "ArrayExpression":
+      return alt(
+        node.elements
+          .filter(Boolean)
+          .map((element: Node) =>
+            lower(
+              element.type === "SpreadElement" ? element.argument : element,
+              st,
+              depth + 1,
+            ),
+          ),
+      );
+    case "ObjectExpression": {
+      const props: Record<string, Sym> = {};
+      for (const prop of node.properties) {
+        if (prop.type !== "Property" || prop.computed) continue;
+        const name = keyName(prop.key);
+        if (name !== undefined) props[name] = lower(prop.value, st, depth + 1);
+      }
+      return { k: "obj", ps: props };
+    }
+    case "ArrowFunctionExpression":
+    case "FunctionExpression":
+      return lowerFunction(node, st, depth + 1);
+    case "Identifier":
+      return lowerIdentifier(node, st, depth + 1);
+    case "MemberExpression": {
+      if (node.object.type === "ThisExpression") return DYN;
+      const object = lower(node.object, st, depth + 1);
+      if (!node.computed) return { k: "mem", o: object, p: node.property.name };
+      const key = unwrap(node.property);
+      return {
+        k: "mem",
+        o: object,
+        p:
+          key.type === "Literal" && typeof key.value === "string"
+            ? key.value
+            : "*",
+      };
+    }
+    case "CallExpression": {
+      const callee = unwrap(node.callee);
+      if (
+        callee.type === "MemberExpression" &&
+        !callee.computed &&
+        callee.object.type === "Identifier" &&
+        callee.object.name === "Object" &&
+        callee.property.name === "values" &&
+        node.arguments.length === 1
+      ) {
+        return { k: "mem", o: lower(node.arguments[0], st, depth + 1), p: "*" };
+      }
+      return {
+        k: "call",
+        f: lower(callee, st, depth + 1),
+        a: node.arguments.map((arg: Node) =>
+          arg.type === "SpreadElement" ? DYN : lower(arg, st, depth + 1),
+        ),
+      };
+    }
+    default:
+      return DYN;
+  }
+}
+
+function lowerParam(raw: Node, st: LowerState, depth: number): Param {
+  let param = raw.type === "TSParameterProperty" ? raw.parameter : raw;
+  let def: Sym | undefined;
+  if (param.type === "AssignmentPattern") {
+    def = lower(param.right, st, depth + 1);
+    param = param.left;
+  }
+  if (param.type === "Identifier")
+    return def === undefined ? { n: param.name } : { n: param.name, d: def };
+  if (param.type === "ObjectPattern") {
+    const pat: { k: string; n: string; d?: Sym }[] = [];
+    for (const prop of param.properties) {
+      if (prop.type !== "Property" || prop.computed) continue;
+      const key = keyName(prop.key);
+      let value = prop.value;
+      let propDef: Sym | undefined;
+      if (value.type === "AssignmentPattern") {
+        propDef = lower(value.right, st, depth + 1);
+        value = value.left;
+      }
+      if (key === undefined || value.type !== "Identifier") continue;
+      pat.push(
+        propDef === undefined
+          ? { k: key, n: value.name }
+          : { k: key, n: value.name, d: propDef },
+      );
+    }
+    return { pat };
+  }
+  return null;
+}
+
+function returnExpressions(body: Node): Node[] {
+  const found: Node[] = [];
+  const visit = (node: Node) => {
+    if (node.type === "ReturnStatement") {
+      if (node.argument) found.push(node.argument);
+      return;
+    }
+    if (isFunction(node)) return; // nested functions' returns aren't ours
+    for (const key in node) {
+      if (SKIP_KEYS.has(key)) continue;
+      const value = node[key];
+      if (!value || typeof value !== "object") continue;
+      if (Array.isArray(value)) {
+        for (const child of value)
+          if (child && typeof child.type === "string") visit(child);
+      } else if (typeof value.type === "string") {
+        visit(value);
+      }
+    }
+  };
+  visit(body);
+  return found;
+}
+
+function lowerFunction(fn: Node, st: LowerState, depth: number): Sym {
+  if (!fn.body) return DYN;
+  const params = fn.params.map((param: Node) => lowerParam(param, st, depth));
+  const body =
+    fn.body.type === "BlockStatement"
+      ? alt(
+          returnExpressions(fn.body).map((expression) =>
+            lower(expression, st, depth + 1),
+          ),
+        )
+      : lower(fn.body, st, depth + 1);
+  return { k: "fn", ps: params, b: body };
+}
+
+/** Does this binding pattern introduce `name`? */
+function bindsName(pattern: Node, name: string): boolean {
+  if (!pattern) return false;
+  switch (pattern.type) {
+    case "Identifier":
+      return pattern.name === name;
+    case "AssignmentPattern":
+      return bindsName(pattern.left, name);
+    case "RestElement":
+      return bindsName(pattern.argument, name);
+    case "ArrayPattern":
+      return pattern.elements.some((element: Node) => bindsName(element, name));
+    case "ObjectPattern":
+      return pattern.properties.some((prop: Node) =>
+        bindsName(prop.type === "Property" ? prop.value : prop, name),
+      );
+    case "TSParameterProperty":
+      return bindsName(pattern.parameter, name);
+    default:
+      return false;
+  }
+}
+
+/** For `{ key: name }` patterns, the key that `name` is read from. */
+function patternKey(pattern: Node, name: string): string | undefined {
+  if (pattern.type !== "ObjectPattern") return undefined;
+  for (const prop of pattern.properties) {
+    if (prop.type !== "Property" || prop.computed) continue;
+    const value =
+      prop.value.type === "AssignmentPattern" ? prop.value.left : prop.value;
+    if (value.type === "Identifier" && value.name === name)
+      return keyName(prop.key);
+  }
+  return undefined;
+}
+
+/** `items.forEach((item) => ...)`: returns `items` when `fn` is that callback. */
+function iteratedReceiver(fn: Node, paramIndex: number): Node | undefined {
+  const call = fn.parent;
+  if (
+    paramIndex !== 0 ||
+    call?.type !== "CallExpression" ||
+    !call.arguments.includes(fn)
+  ) {
+    return undefined;
+  }
+  const callee = unwrap(call.callee);
+  if (
+    callee.type === "MemberExpression" &&
+    !callee.computed &&
+    ITERATORS.has(callee.property.name)
+  ) {
+    return callee.object;
+  }
+  return undefined;
+}
+
+function guarded(node: Node, st: LowerState, depth: number): Sym {
+  if (st.active.has(node)) return DYN;
+  st.active.add(node);
+  const result = lower(node, st, depth + 1);
+  st.active.delete(node);
+  return result;
+}
+
+function fromLocals(
+  statements: Node[],
+  name: string,
+  st: LowerState,
+  depth: number,
+): Sym | undefined {
+  for (const raw of statements) {
+    const statement =
+      raw.type === "ExportNamedDeclaration" && raw.declaration
+        ? raw.declaration
+        : raw;
+    if (statement.type === "VariableDeclaration") {
+      for (const decl of statement.declarations) {
+        if (!bindsName(decl.id, name)) continue;
+        if (!decl.init) return DYN;
+        if (decl.id.type === "Identifier") return guarded(decl.init, st, depth);
+        const key = patternKey(decl.id, name);
+        return key === undefined
+          ? DYN
+          : { k: "mem", o: guarded(decl.init, st, depth), p: key };
+      }
+    } else if (
+      statement.type === "FunctionDeclaration" &&
+      statement.id?.name === name
+    ) {
+      return lowerFunction(statement, st, depth + 1);
+    } else if (
+      statement.type === "ClassDeclaration" &&
+      statement.id?.name === name
+    ) {
+      return DYN;
+    }
+  }
+  return undefined;
+}
+
+function fromParams(
+  fn: Node,
+  name: string,
+  st: LowerState,
+  depth: number,
+): Sym | undefined {
+  for (let index = 0; index < fn.params.length; index++) {
+    let param = fn.params[index];
+    if (!bindsName(param, name)) continue;
+    if (param.type === "TSParameterProperty") param = param.parameter;
+    let def: Node | undefined;
+    if (param.type === "AssignmentPattern") {
+      def = param.right;
+      param = param.left;
+    }
+    const receiver = iteratedReceiver(fn, index);
+    if (param.type === "Identifier") {
+      if (receiver) return lower(receiver, st, depth + 1);
+      st.fns.add(fn);
+      return def
+        ? { k: "par", n: name, d: lower(def, st, depth + 1) }
+        : { k: "par", n: name };
+    }
+    const key = patternKey(param, name);
+    if (key === undefined) return DYN;
+    if (receiver)
+      return { k: "mem", o: lower(receiver, st, depth + 1), p: key };
+    st.fns.add(fn);
+    const prop = param.properties.find(
+      (candidate: Node) =>
+        candidate.type === "Property" && keyName(candidate.key) === key,
+    );
+    const propDef =
+      prop?.value.type === "AssignmentPattern" ? prop.value.right : undefined;
+    return propDef
+      ? { k: "par", n: name, d: lower(propDef, st, depth + 1) }
+      : { k: "par", n: name };
+  }
+  return undefined;
+}
+
+/** Resolves an identifier lexically; whatever reaches module scope becomes a `ref`. */
+function lowerIdentifier(id: Node, st: LowerState, depth: number): Sym {
+  const name: string = id.name;
+  for (let scope = id.parent; scope; scope = scope.parent) {
+    if (scope.type === "Program") break;
+    const statements =
+      scope.type === "BlockStatement" ||
+      scope.type === "StaticBlock" ||
+      scope.type === "TSModuleBlock"
+        ? scope.body
+        : scope.type === "SwitchCase"
+          ? scope.consequent
+          : undefined;
+    if (statements) {
+      const local = fromLocals(statements, name, st, depth);
+      if (local !== undefined) return local;
+    } else if (
+      (scope.type === "ForOfStatement" || scope.type === "ForInStatement") &&
+      scope.left.type === "VariableDeclaration" &&
+      bindsName(scope.left.declarations[0]?.id, name)
+    ) {
+      if (scope.type === "ForInStatement") return DYN;
+      const target = scope.left.declarations[0].id;
+      if (target.type === "Identifier")
+        return lower(scope.right, st, depth + 1);
+      const key = patternKey(target, name);
+      return key === undefined
+        ? DYN
+        : { k: "mem", o: lower(scope.right, st, depth + 1), p: key };
+    } else if (isFunction(scope)) {
+      const param = fromParams(scope, name, st, depth);
+      if (param !== undefined) return param;
+    } else if (scope.type === "CatchClause" && bindsName(scope.param, name)) {
+      return DYN;
+    }
+  }
+  return { k: "ref", n: name };
+}
+
+// ---------------------------------------------------------------------------
+// Helper detection
+// ---------------------------------------------------------------------------
+
+function isAncestor(ancestor: Node, node: Node): boolean {
+  for (let current = node.parent; current; current = current.parent) {
+    if (current === ancestor) return true;
+  }
+  return false;
+}
+
+function isTopLevel(node: Node): boolean {
+  let parent = node.parent;
+  if (parent?.type === "VariableDeclarator") parent = parent.parent?.parent;
+  if (
+    parent?.type === "ExportNamedDeclaration" ||
+    parent?.type === "ExportDefaultDeclaration"
+  ) {
+    parent = parent.parent;
+  }
+  return parent?.type === "Program";
+}
+
+/** The name call sites use for this function, if it has one we can match on. */
+function helperIdentity(
+  fn: Node,
+): { n: string; st: HelperDef["st"]; off: number; top: boolean } | undefined {
+  const parent = fn.parent;
+  if (fn.type === "FunctionDeclaration" && fn.id) {
+    return { n: fn.id.name, st: "bare", off: 0, top: isTopLevel(fn) };
+  }
+  if (!parent) return undefined;
+  if (
+    parent.type === "VariableDeclarator" &&
+    parent.init === fn &&
+    parent.id.type === "Identifier"
+  ) {
+    return { n: parent.id.name, st: "bare", off: 0, top: isTopLevel(fn) };
+  }
+  if (
+    (parent.type === "Property" || parent.type === "PropertyDefinition") &&
+    parent.value === fn &&
+    !parent.computed
+  ) {
+    const name = keyName(parent.key);
+    return name === undefined
+      ? undefined
+      : { n: name, st: "member", off: 0, top: false };
+  }
+  if (
+    parent.type === "MethodDefinition" &&
+    parent.kind === "method" &&
+    !parent.computed
+  ) {
+    const name = keyName(parent.key);
+    return name === undefined
+      ? undefined
+      : { n: name, st: "member", off: 0, top: false };
+  }
+  // Cypress.Commands.add('name', [options], fn)
+  if (parent.type === "CallExpression" && parent.arguments.includes(fn)) {
+    const callee = unwrap(parent.callee);
+    const first = parent.arguments[0];
+    if (
+      callee.type === "MemberExpression" &&
+      callee.property?.name === "add" &&
+      callee.object.type === "MemberExpression" &&
+      callee.object.property?.name === "Commands" &&
+      first?.type === "Literal" &&
+      typeof first.value === "string"
+    ) {
+      const hasSubject = parent.arguments.some(
+        (arg: Node) =>
+          arg.type === "ObjectExpression" &&
+          arg.properties.some(
+            (prop: Node) =>
+              prop.type === "Property" &&
+              keyName(prop.key) === "prevSubject" &&
+              !(prop.value.type === "Literal" && prop.value.value === false),
+          ),
+      );
+      return {
+        n: first.value,
+        st: "command",
+        off: hasSubject ? 1 : 0,
+        top: false,
+      };
+    }
+  }
+  return undefined;
+}
+
+interface Sink {
+  uses: Use[];
+  defs: HelperDef[];
+}
+
+/**
+ * Records a use site. If the selector depends on a parameter of an enclosing named function,
+ * that function is a helper: its call sites are checked instead of this (dynamic) use.
+ */
+function register(
+  parsed: Parsed,
+  node: Node,
+  start: number,
+  body: Body,
+  st: LowerState,
+  sink: Sink,
+) {
+  if (isIgnored(parsed, node)) return;
+  for (const fn of st.fns) {
+    if (!isAncestor(fn, node)) continue;
+    const identity = helperIdentity(fn);
+    // Bare calls are matched to their declaration, so only method names need the guard
+    if (!identity || (identity.st === "member" && RESERVED.has(identity.n)))
+      continue;
+    sink.defs.push({
+      ...identity,
+      ps: fn.params.map((param: Node) => lowerParam(param, newState(), 0)),
+      id: fn.start,
+      b: body,
+    });
+    return;
+  }
+  sink.uses.push({
+    ...position(parsed, start),
+    t: snippet(parsed, start, node.end),
+    b: body,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Phase A
+// ---------------------------------------------------------------------------
+
+function staticText(node: Node): string | undefined {
+  if (node.type === "Literal")
+    return typeof node.value === "string" ? node.value : undefined;
+  if (node.type === "TemplateLiteral") {
+    return node.quasis
+      .map((quasi: Node) => quasi.value.cooked ?? "")
+      .join("\0");
+  }
+  if (node.type === "BinaryExpression" && node.operator === "+") {
+    return `${staticText(unwrap(node.left)) ?? ""}\0${staticText(unwrap(node.right)) ?? ""}`;
+  }
+  return undefined;
+}
+
+function collectDeclarations(program: Node, facts: ModuleFacts) {
+  const specifierName = (node: Node): string => node.name ?? String(node.value);
+
+  const declare = (statement: Node) => {
+    if (statement.type === "VariableDeclaration") {
+      for (const decl of statement.declarations) {
+        if (decl.id.type === "Identifier" && decl.init) {
+          facts.decls[decl.id.name] = lower(decl.init, newState(), 0);
+        }
+      }
+    } else if (
+      statement.type === "FunctionDeclaration" &&
+      statement.id &&
+      statement.body
+    ) {
+      facts.decls[statement.id.name] = lowerFunction(statement, newState(), 0);
+    } else if (statement.type === "TSEnumDeclaration") {
+      const props: Record<string, Sym> = {};
+      for (const member of statement.body?.members ?? statement.members ?? []) {
+        const name = keyName(member.id);
+        const value = member.initializer
+          ? lower(member.initializer, newState(), 0)
+          : undefined;
+        if (name !== undefined && typeof value === "string")
+          props[name] = value;
+      }
+      facts.decls[statement.id.name] = { k: "obj", ps: props };
+    } else if (statement.type === "ClassDeclaration" && statement.id) {
+      const props: Record<string, Sym> = {};
+      for (const member of statement.body.body) {
+        if (!member.static || member.computed) continue;
+        const name = keyName(member.key);
+        if (name === undefined || !member.value) continue;
+        if (
+          member.type === "PropertyDefinition" ||
+          member.type === "MethodDefinition"
+        ) {
+          props[name] = lower(member.value, newState(), 0);
+        }
+      }
+      facts.decls[statement.id.name] = { k: "obj", ps: props };
+    }
+  };
+
+  for (const statement of program.body) {
+    switch (statement.type) {
+      case "ImportDeclaration":
+        if (statement.importKind === "type") break;
+        for (const specifier of statement.specifiers) {
+          const imported =
+            specifier.type === "ImportDefaultSpecifier"
+              ? "default"
+              : specifier.type === "ImportNamespaceSpecifier"
+                ? "*"
+                : specifierName(specifier.imported);
+          facts.imports[specifier.local.name] = [
+            statement.source.value,
+            imported,
+          ];
+        }
+        break;
+      case "ExportNamedDeclaration":
+        if (statement.declaration) {
+          declare(statement.declaration);
+        } else {
+          for (const specifier of statement.specifiers) {
+            const local = specifierName(specifier.local);
+            const exported = specifierName(specifier.exported);
+            if (statement.source)
+              facts.imports[exported] = [statement.source.value, local];
+            else if (local !== exported)
+              facts.decls[exported] = { k: "ref", n: local };
+          }
+        }
+        break;
+      case "ExportAllDeclaration":
+        if (statement.exported) {
+          facts.imports[specifierName(statement.exported)] = [
+            statement.source.value,
+            "*",
+          ];
+        } else {
+          facts.stars.push(statement.source.value);
+        }
+        break;
+      case "ExportDefaultDeclaration": {
+        const declaration = statement.declaration;
+        if (
+          declaration.type === "FunctionDeclaration" ||
+          declaration.type === "ClassDeclaration"
+        ) {
+          declare(declaration);
+          if (declaration.id)
+            facts.decls.default = { k: "ref", n: declaration.id.name };
+          else if (declaration.type === "FunctionDeclaration") {
+            facts.decls.default = lowerFunction(declaration, newState(), 0);
+          }
+        } else {
+          facts.decls.default = lower(declaration, newState(), 0);
+        }
+        break;
+      }
+      default:
+        declare(statement);
+    }
+  }
+}
+
+export function analyze(parsed: Parsed, css: CssMatchers): TestFacts {
+  const facts: TestFacts = {
+    imports: {},
+    stars: [],
+    decls: Object.create(null),
+    uses: [],
+    defs: [],
+    callees: [],
+    methods: [],
+    scanned: [],
+    calls: [],
+    wdefs: [],
+  };
+  collectDeclarations(parsed.program, facts);
+  // Plain object again so it serialises and compares like any other record
+  facts.decls = { ...facts.decls };
+
+  const callees = new Set<string>();
+  for (const call of parsed.calls) {
+    if (!call.arguments.length) continue;
+    const callee = unwrap(call.callee);
+    if (callee.type === "Identifier") callees.add(callee.name);
+    else if (callee.type === "MemberExpression" && !callee.computed)
+      callees.add(callee.property.name);
+  }
+  facts.callees = [...callees];
+
+  const hasCss = css.marker.test(parsed.text);
+  const sink: Sink = { uses: facts.uses, defs: facts.defs };
+  const visit = (node: Node) => {
+    if (
+      (node.type === "MethodDefinition" ||
+        ((node.type === "Property" || node.type === "PropertyDefinition") &&
+          node.value &&
+          isFunction(node.value))) &&
+      !node.computed
+    ) {
+      const name = keyName(node.key);
+      if (name !== undefined) facts.methods.push(name);
+    }
+    if (hasCss) {
+      const text = staticText(node);
+      if (text !== undefined) {
+        if (css.marker.test(text)) {
+          const st = newState();
+          register(
+            parsed,
+            node,
+            node.start,
+            { css: lower(node, st, 0) },
+            st,
+            sink,
+          );
+          return;
+        }
+        if (node.type === "Literal") return;
+      }
+    }
+    for (const key in node) {
+      if (SKIP_KEYS.has(key)) continue;
+      const value = node[key];
+      if (!value || typeof value !== "object") continue;
+      if (Array.isArray(value)) {
+        for (const child of value)
+          if (child && typeof child.type === "string") visit(child);
+      } else if (typeof value.type === "string") {
+        visit(value);
+      }
+    }
+  };
+  visit(parsed.program);
+  return facts;
+}
+
+// ---------------------------------------------------------------------------
+// Phase B
+// ---------------------------------------------------------------------------
+
+/** Is this call chained off `cy` (or `Cypress`)? */
+function isCypressChain(node: Node): boolean {
+  let current = unwrap(node);
+  while (current) {
+    if (current.type === "MemberExpression") current = unwrap(current.object);
+    else if (current.type === "CallExpression")
+      current = unwrap(current.callee);
+    else break;
+  }
+  return (
+    current?.type === "Identifier" &&
+    (current.name === "cy" || current.name === "Cypress")
+  );
+}
+
+/** Collects calls to the named helpers. New helper definitions (wrappers) land in `wdefs`. */
+export function extractCalls(
+  parsed: Parsed,
+  names: Set<string>,
+): { calls: Use[]; wdefs: HelperDef[] } {
+  const sink: Sink = { uses: [], defs: [] };
+  for (const call of parsed.calls) {
+    if (!call.arguments.length) continue;
+    const callee = unwrap(call.callee);
+    let name: string;
+    let mode: 0 | 1 | 2;
+    let start: number;
+    if (callee.type === "Identifier") {
+      name = callee.name;
+      mode = 0;
+      start = callee.start;
+    } else if (callee.type === "MemberExpression" && !callee.computed) {
+      name = callee.property.name;
+      mode = isCypressChain(callee.object) ? 2 : 1;
+      start = callee.property.start;
+    } else {
+      continue;
+    }
+    if (!names.has(name)) continue;
+    const st = newState();
+    const args = call.arguments.map((arg: Node) =>
+      arg.type === "SpreadElement" ? DYN : lower(arg, st, 0),
+    );
+    register(parsed, call, start, { h: name, a: args, m: mode }, st, sink);
+  }
+  return { calls: sink.uses, wdefs: sink.defs };
+}
+
+/** Lowers a standalone expression (used for bound attributes in frontend templates). */
+export function lowerExpression(program: Node): Sym {
+  prepare(program, "");
+  const statement = program.body[0];
+  return statement?.type === "ExpressionStatement"
+    ? lower(statement.expression, newState(), 0)
+    : DYN;
+}

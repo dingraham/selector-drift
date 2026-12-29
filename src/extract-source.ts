@@ -1,0 +1,181 @@
+/**
+ * Frontend-source extraction: what attribute values can this file render?
+ *
+ * Works on raw text, so one scanner covers Vue templates, JSX, HTML and plain script files.
+ * Three tiers come out of it:
+ *   - exact:    literal values written directly on a test attribute (`data-test="save"`)
+ *   - patterns: composed values on a test attribute (`:data-test="`${id}-card`"` -> `*-card`)
+ *   - loose:    every other identifier-like string in the file. Attribute values are often
+ *               passed through props and variables, so these keep the check from failing on
+ *               selectors the app really does render. `--strict` turns this tier off.
+ */
+import { camelCase, namesPattern } from "./css.js";
+import { WILD, collapse, isPureWildcard } from "./sym.js";
+
+export interface SourceFacts {
+  /** [value, line] */
+  exact: [string, number][];
+  patterns: string[];
+  /** Attribute patterns with too little static text to match on (e.g. `*-*`). */
+  vacuous: string[];
+  loose: string[];
+  loosePatterns: string[];
+}
+
+export interface SourceMatchers {
+  staticAttr: RegExp;
+  boundAttr: RegExp;
+  jsxAttr: RegExp;
+  objectKey: RegExp;
+}
+
+/** Evaluates a bound-attribute expression to the patterns it can produce. */
+export type ExpressionEvaluator = (expression: string) => string[];
+
+export function sourceMatchers(attributes: string[]): SourceMatchers {
+  // `data-testid` is also written `dataTestid` / `dataTestId` when passed as a prop
+  const camel = attributes.flatMap((attr) => {
+    const name = camelCase(attr);
+    return [name, name.replace(/id$/, "Id")];
+  });
+  const all = namesPattern([...new Set([...attributes, ...camel])]);
+  const bare = namesPattern([...new Set(camel)]);
+  const quoted = namesPattern([...new Set([...attributes, ...camel])]);
+  return {
+    // data-test="value"
+    staticAttr: new RegExp(
+      `(?<![\\w:@#.\\-\\[$])(?:${all})\\s*=\\s*(?:"([^"\\n]*)"|'([^'\\n]*)')`,
+      "g",
+    ),
+    // :data-test="expression" / v-bind:data-test="expression"
+    boundAttr: new RegExp(
+      `(?::|v-bind:)(?:${all})\\s*=\\s*(?:"([^"]*)"|'([^']*)')`,
+      "g",
+    ),
+    // data-test={expression}
+    jsxAttr: new RegExp(`(?<![\\w:@#.\\-\\[$])(?:${all})\\s*=\\s*\\{`, "g"),
+    // { 'data-test': value } / { dataTest: value }
+    objectKey: new RegExp(
+      `(?:(['"])(?:${quoted})\\1|(?<![\\w$.\\-])(?:${bare}))\\s*:\\s*(?=['"\`])`,
+      "g",
+    ),
+  };
+}
+
+/** A composed pattern is only usable if it has a meaningful static run, like `-card`. */
+export const hasAnchor = (pattern: string) =>
+  pattern
+    .split(WILD)
+    .some(
+      (run) => run.length >= 3 && (run.match(/[a-z0-9]/gi) ?? []).length >= 2,
+    );
+
+const LOOSE_TOKEN = /^[A-Za-z0-9\uE000][\w\uE000-]*$/;
+
+export const templateToPattern = (body: string) =>
+  collapse(body.replace(/\$\{[^}]*\}/g, WILD));
+
+/** Reads a JS string or template literal starting at `index`; returns its pattern. */
+function readLiteral(text: string, index: number): string | undefined {
+  const quote = text[index];
+  let value = "";
+  for (let i = index + 1; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === "\\") {
+      value += text[++i] ?? "";
+    } else if (ch === quote) {
+      return quote === "`" ? templateToPattern(value) : value;
+    } else if (ch === "\n" && quote !== "`") {
+      return undefined;
+    } else {
+      value += ch;
+    }
+  }
+  return undefined;
+}
+
+/** Reads the `{ ... }` of a JSX attribute starting at the opening brace. */
+function readBraces(text: string, index: number): string | undefined {
+  let depth = 0;
+  for (let i = index; i < text.length && i < index + 2000; i++) {
+    const ch = text[i];
+    if (ch === "{") depth++;
+    else if (ch === "}" && --depth === 0) return text.slice(index + 1, i);
+  }
+  return undefined;
+}
+
+export function extractSource(
+  text: string,
+  matchers: SourceMatchers,
+  evaluate: ExpressionEvaluator,
+): SourceFacts {
+  const exact = new Map<string, number>();
+  const patterns = new Set<string>();
+  const vacuous = new Set<string>();
+  const loose = new Set<string>();
+  const loosePatterns = new Set<string>();
+
+  let lineStarts: number[] | undefined;
+  const lineOf = (offset: number) => {
+    if (!lineStarts) {
+      lineStarts = [0];
+      for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1))
+        lineStarts.push(i + 1);
+    }
+    let low = 0;
+    let high = lineStarts.length - 1;
+    while (low < high) {
+      const mid = (low + high + 1) >> 1;
+      if (lineStarts[mid]! <= offset) low = mid;
+      else high = mid - 1;
+    }
+    return low + 1;
+  };
+
+  const addAttribute = (value: string, offset: number) => {
+    if (!value || isPureWildcard(value)) return; // fully dynamic: nothing to learn here
+    if (!value.includes(WILD)) {
+      if (!exact.has(value)) exact.set(value, lineOf(offset));
+    } else if (hasAnchor(value)) {
+      patterns.add(value);
+    } else {
+      vacuous.add(value);
+    }
+  };
+
+  for (const match of text.matchAll(matchers.staticAttr)) {
+    addAttribute(match[1] ?? match[2] ?? "", match.index);
+  }
+  for (const match of text.matchAll(matchers.boundAttr)) {
+    for (const value of evaluate(match[1] ?? match[2] ?? ""))
+      addAttribute(value, match.index);
+  }
+  for (const match of text.matchAll(matchers.jsxAttr)) {
+    const expression = readBraces(text, match.index + match[0].length - 1);
+    if (expression === undefined) continue;
+    for (const value of evaluate(expression)) addAttribute(value, match.index);
+  }
+  for (const match of text.matchAll(matchers.objectKey)) {
+    const value = readLiteral(text, match.index + match[0].length);
+    if (value !== undefined) addAttribute(value, match.index);
+  }
+
+  for (const match of text.matchAll(/(['"])([A-Za-z0-9][\w-]{0,79})\1/g)) {
+    loose.add(match[2]!);
+  }
+  for (const match of text.matchAll(/`([^`\n]{1,200})`/g)) {
+    const pattern = templateToPattern(match[1]!);
+    if (!LOOSE_TOKEN.test(pattern) || isPureWildcard(pattern)) continue;
+    if (!pattern.includes(WILD)) loose.add(pattern);
+    else if (hasAnchor(pattern)) loosePatterns.add(pattern);
+  }
+
+  return {
+    exact: [...exact],
+    patterns: [...patterns],
+    vacuous: [...vacuous],
+    loose: [...loose],
+    loosePatterns: [...loosePatterns],
+  };
+}

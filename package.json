@@ -1,0 +1,52 @@
+{
+  "name": "selector-check",
+  "version": "0.1.0",
+  "description": "Statically checks that the selectors your UI tests use still exist in your frontend source. Fast enough for pre-commit.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "selector-check": "bin/selector-check.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "bin",
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p test/fixtures",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "bench": "npm run build && node scripts/bench.mjs",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "keywords": [
+    "selectors",
+    "data-test",
+    "data-testid",
+    "cypress",
+    "playwright",
+    "selenium",
+    "e2e",
+    "pre-commit",
+    "lint"
+  ],
+  "dependencies": {
+    "oxc-parser": "^0.165.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}

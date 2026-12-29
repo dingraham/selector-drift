@@ -1,0 +1,16 @@
+{
+  // Gives editors and `npm run typecheck` a project for the fixture files. The fixtures are
+  // only ever read by selector-check, never run, so the test frameworks are not installed;
+  // globals.d.ts declares the few globals they use.
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023", "DOM"],
+    "types": [],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": ["**/*.ts"]
+}
