@@ -15,3 +15,29 @@ declare namespace Cypress {
     timeout: number;
   }
 }
+
+// Playwright
+declare module '@playwright/test' {
+  export type Page = any
+  export type Locator = any
+  export const test: (name: string, fn: (fixtures: { page: Page }) => Promise<void>) => void
+  export const expect: (actual: unknown) => any
+  export const defineConfig: (config: object) => object
+}
+
+// React
+declare module 'react' {
+  export type ReactNode = unknown
+}
+declare namespace JSX {
+  interface Element {}
+  interface ElementChildrenAttribute {
+    children: {}
+  }
+  interface IntrinsicAttributes {
+    key?: string | number
+  }
+  interface IntrinsicElements {
+    [element: string]: any
+  }
+}

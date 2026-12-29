@@ -8,9 +8,10 @@
     "moduleResolution": "Bundler",
     "lib": ["ES2023", "DOM"],
     "types": [],
+    "jsx": "preserve",
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["**/*.ts"]
+  "include": ["**/*.ts", "**/*.tsx"]
 }

@@ -18,9 +18,10 @@ export interface Config {
   exclude?: string[];
   /**
    * Functions whose argument is an attribute value, e.g. `'el'` for `el('save-button')`.
-   * Helpers that build a `[data-test="..."]` selector themselves are detected automatically;
-   * list a helper here only when it can't be detected. Use `{ name, arg }` when the value
-   * isn't the first argument.
+   * `getByTestId` and the Testing Library queries are built in, and helpers that build a
+   * `[data-test="..."]` selector or call another helper are detected automatically; list a
+   * helper here only when it can't be detected. Use `{ name, arg }` when the value isn't the
+   * first argument.
    */
   helpers?: (string | { name: string; arg?: number })[];
   /**
@@ -100,24 +101,99 @@ interface Preset {
   globs: string[];
 }
 
+const EXTENSIONS = SCRIPT.slice(1, -1);
+const inDirs = (dirs: string[], extensions: string) =>
+  dirs.map((dir) => `${dir}/**/*.${extensions}`);
+
+/**
+ * Every preset whose dependency is installed contributes its globs, so a project with both
+ * Cypress and Playwright, or both Vue and React, is covered without configuration.
+ */
 const TEST_PRESETS: Preset[] = [
   {
     name: "cypress",
     dependency: ["cypress"],
     globs: [`cypress/**/*.${SCRIPT}`, `src/**/*.cy.${SCRIPT}`],
   },
+  {
+    name: "playwright",
+    dependency: ["@playwright/test", "playwright"],
+    // Replaced by `testDir` from playwright.config when it names a directory
+    globs: inDirs(["tests", "e2e", "playwright"], SCRIPT),
+  },
 ];
 
 const SOURCE_PRESETS: Preset[] = [
   {
     name: "vue",
-    dependency: ["vue", "nuxt"],
-    globs: [`src/**/*.{vue,${SCRIPT.slice(1, -1)}}`],
+    dependency: ["vue"],
+    globs: [`src/**/*.{vue,${EXTENSIONS}}`],
+  },
+  {
+    name: "nuxt",
+    dependency: ["nuxt"],
+    globs: inDirs(
+      ["src", "app", "components", "pages", "layouts"],
+      `{vue,${EXTENSIONS}}`,
+    ),
+  },
+  {
+    name: "react",
+    dependency: ["react", "preact"],
+    globs: [`src/**/*.${SCRIPT}`],
+  },
+  {
+    name: "next",
+    dependency: ["next"],
+    globs: inDirs(["src", "app", "components", "pages"], SCRIPT),
   },
 ];
 
-const FALLBACK_TESTS = [`{cypress,e2e,tests,test}/**/*.${SCRIPT}`];
-const FALLBACK_SOURCE = [`src/**/*.{vue,html,${SCRIPT.slice(1, -1)}}`];
+const FALLBACK_TESTS = inDirs(["cypress", "e2e", "tests", "test"], SCRIPT);
+const FALLBACK_SOURCE = [`src/**/*.{vue,html,${EXTENSIONS}}`];
+
+/**
+ * Query functions whose first argument is a test-id value: Playwright's `getByTestId` and
+ * the Testing Library family. Always recognised; no configuration needed.
+ */
+const BUILTIN_HELPERS = [
+  "getByTestId",
+  "getAllByTestId",
+  "queryByTestId",
+  "queryAllByTestId",
+  "findByTestId",
+  "findAllByTestId",
+];
+
+/** What we can learn from playwright.config.* without running it. */
+function readPlaywrightConfig(cwd: string): {
+  testDir?: string;
+  testIdAttribute?: string;
+} {
+  for (const extension of ["ts", "mts", "js", "mjs", "cjs"]) {
+    let text: string;
+    try {
+      text = readFileSync(
+        path.join(cwd, `playwright.config.${extension}`),
+        "utf8",
+      );
+    } catch {
+      continue;
+    }
+    const read = (key: string) =>
+      new RegExp(`\\b${key}\\s*:\\s*(['"\`])([^'"\`\\n]+)\\1`).exec(text)?.[2];
+    const testDir = read("testDir")?.replace(/^\.\//, "").replace(/\/$/, "");
+    return {
+      // A testDir of "." would make the whole repository a test directory
+      testDir:
+        testDir && testDir !== "." && !testDir.startsWith("..")
+          ? testDir
+          : undefined,
+      testIdAttribute: read("testIdAttribute"),
+    };
+  }
+  return {};
+}
 
 function readPackage(cwd: string): Record<string, unknown> | undefined {
   try {
@@ -194,13 +270,36 @@ export async function loadConfig(
       : [],
   );
   const detect = (presets: Preset[]) =>
-    presets.find((preset) =>
+    presets.filter((preset) =>
       preset.dependency.some((name) => dependencies.has(name)),
     );
-  const testPreset = detect(TEST_PRESETS);
-  const sourcePreset = detect(SOURCE_PRESETS);
+  const testPresets = detect(TEST_PRESETS);
+  const sourcePresets = detect(SOURCE_PRESETS);
+  const union = (presets: Preset[]) =>
+    presets.length
+      ? [...new Set(presets.flatMap((preset) => preset.globs))]
+      : undefined;
+  const names = (presets: Preset[]) =>
+    presets.map((preset) => preset.name).join(" + ") || "default";
 
-  const attributes = config.attributes ?? DEFAULT_ATTRIBUTES;
+  const playwright = testPresets.find((preset) => preset.name === "playwright");
+  const playwrightConfig = playwright ? readPlaywrightConfig(cwd) : {};
+  if (playwright && playwrightConfig.testDir) {
+    testPresets[testPresets.indexOf(playwright)] = {
+      ...playwright,
+      globs: inDirs([playwrightConfig.testDir], SCRIPT),
+    };
+  }
+
+  const attributes = config.attributes ?? [
+    ...new Set([
+      ...DEFAULT_ATTRIBUTES,
+      // Playwright's `testIdAttribute` decides what getByTestId() selects on
+      ...(playwrightConfig.testIdAttribute
+        ? [playwrightConfig.testIdAttribute]
+        : []),
+    ]),
+  ];
   if (
     !attributes.length ||
     attributes.some((attr) => !/^[\w:-]+$/.test(attr))
@@ -214,22 +313,26 @@ export async function loadConfig(
     cwd,
     configFile,
     attributes,
-    tests: config.tests ?? testPreset?.globs ?? FALLBACK_TESTS,
-    source: config.source ?? sourcePreset?.globs ?? FALLBACK_SOURCE,
+    tests: config.tests ?? union(testPresets) ?? FALLBACK_TESTS,
+    source: config.source ?? union(sourcePresets) ?? FALLBACK_SOURCE,
     exclude: config.exclude ?? [],
     sourceExclude: SOURCE_EXCLUDE,
-    helpers: (config.helpers ?? []).map((helper) =>
-      typeof helper === "string"
-        ? { name: helper.split(".").pop()!, arg: 0 }
-        : { name: helper.name.split(".").pop()!, arg: helper.arg ?? 0 },
-    ),
+    helpers: [
+      ...BUILTIN_HELPERS.map((name) => ({ name, arg: 0 })),
+      // Listed after the built-ins so a user entry with the same name wins
+      ...(config.helpers ?? []).map((helper) =>
+        typeof helper === "string"
+          ? { name: helper.split(".").pop()!, arg: 0 }
+          : { name: helper.name.split(".").pop()!, arg: helper.arg ?? 0 },
+      ),
+    ],
     transforms: config.transforms ?? {},
     ignore: config.ignore ?? [],
     extraPatterns: config.extraPatterns ?? [],
     strict: config.strict ?? false,
     detected: {
-      tests: config.tests ? "custom" : (testPreset?.name ?? "default"),
-      source: config.source ? "custom" : (sourcePreset?.name ?? "default"),
+      tests: config.tests ? "custom" : names(testPresets),
+      source: config.source ? "custom" : names(sourcePresets),
     },
   };
 }

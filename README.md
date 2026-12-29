@@ -10,11 +10,11 @@ Find the selectors your UI tests use that your frontend no longer renders, befor
     → "login-submit-btn" is not rendered by any source file
       did you mean "login-submit-button"? (src/components/LoginForm.vue:9)
 
-  cypress/e2e/dashboard.cy.ts:25:7
-    el(status)
-    → "status-archived" is not rendered by any source file
+  e2e/todo.spec.ts:20:14
+    filterButton('completed')
+    → "filter-completed" is not rendered by any source file
 
-412 selector uses in 38 test files (cypress), 1,204 source files (vue)
+412 selector uses in 38 test files (cypress + playwright), 1,204 source files (vue)
 410 matched (371 exact, 31 pattern, 8 loose) · 2 missing · 5 skipped (--verbose to list)
 Done in 84ms (1,240 cached, 2 analysed)
 ```
@@ -28,112 +28,174 @@ spec files takes about 100 ms.
 
 ## Status
 
-|                 | Supported now | Planned                                             |
-| --------------- | ------------- | --------------------------------------------------- |
-| Test frameworks | Cypress       | Playwright, Selenium / WebdriverIO, Testing Library |
-| Frontends       | Vue           | React, Angular                                      |
-
-## Quick start
-
-```sh
-npm install --save-dev selector-check
-npx selector-check
-```
-
-With Cypress and Vue in your `package.json`, there is nothing to configure. It looks for tests in
-`cypress/` and source in `src/`, and checks the attributes `data-test`, `data-testid`,
-`data-test-id`, `data-cy` and `data-qa`.
+|                 | Supported now             | Planned               |
+| --------------- | ------------------------- | --------------------- |
+| Test frameworks | Cypress, Playwright       | Selenium, WebdriverIO |
+| Frontends       | Vue, Nuxt, React, Next.js | Angular               |
 
 Requires Node.js 22 or later.
 
-## What it understands
+## Getting started
 
-### In tests
+### 1. Install it in your frontend project
 
-- **Raw attribute selectors**, wherever they appear: `cy.get('[data-test="save"]')`,
-  `.find('[data-cy^="row-"]')`.
-- **Your own helpers, detected automatically.** If a function builds an attribute selector from a
-  parameter, its call sites are checked:
+```sh
+npm install --save-dev selector-check
+```
 
-  ```ts
-  export const el = (name: string) => cy.get(`[data-test="${name}"]`);
-  export const card = (name: string) => el(`${name}-card`); // helpers built on helpers too
+### 2. Run it once by hand
 
-  Cypress.Commands.add("getBySel", (name) => cy.get(`[data-test=${name}]`));
+```sh
+npx selector-check --verbose
+```
 
-  class DashboardPage {
-    widget(name: string) {
-      return cy.get(`[data-test="${name}-widget"]`);
-    }
+Most projects need no configuration. Your test framework and frontend are detected from
+`package.json`, and these attributes are checked: `data-test`, `data-testid`, `data-test-id`,
+`data-cy`, `data-qa`.
+
+| If you use | Tests are read from                                                           | Source is read from                                 |
+| ---------- | ----------------------------------------------------------------------------- | --------------------------------------------------- |
+| Cypress    | `cypress/`, `src/**/*.cy.*`                                                   |                                                     |
+| Playwright | `testDir` from `playwright.config`, otherwise `tests/`, `e2e/`, `playwright/` |                                                     |
+| Vue        |                                                                               | `src/`                                              |
+| Nuxt       |                                                                               | `src/`, `app/`, `components/`, `pages/`, `layouts/` |
+| React      |                                                                               | `src/`                                              |
+| Next.js    |                                                                               | `src/`, `app/`, `components/`, `pages/`             |
+
+If your files live elsewhere, set `tests` and `source` in the [configuration](#configuration).
+
+The first run usually leaves three kinds of result to settle:
+
+- **Real drift.** The attribute was renamed or removed. Fix the test.
+- **A helper it could not detect.** The summary shows fewer selector uses than you expect. List the
+  helper under `helpers`.
+- **A selector the check cannot see being rendered**, for example by a third-party component.
+  Add it to `extraPatterns`, or put `// selector-check-ignore` above the line.
+
+### 3. Add a script
+
+```json
+{
+  "scripts": {
+    "check:selectors": "selector-check"
   }
-  ```
+}
+```
 
-  `el('save')`, `card('revenue')`, `cy.getBySel('email')` and `page.widget('sales')` are then
-  checked as `save`, `revenue-card`, `email` and `sales-widget`. The names don't matter: a
-  helper is recognised by the selector string it builds, not by what it is called.
+### 4. Enforce it
 
-  Detection needs the attribute name written in that string. A helper that lives in a package,
-  or builds the selector as `` `[${ATTR}="${name}"]` ``, has to be listed under `helpers` in
-  the config.
+Most teams want both of these: the hook for fast feedback, CI as the gate.
 
-- **Values that aren't written inline**: constants, enums, object members, imports and re-exports,
-  ternaries, loops over constant arrays, and functions that return selector strings.
-- **Partly dynamic values.** ``el(`row-${id}`)`` is checked as the pattern `row-*`.
-
-Selectors that are entirely dynamic (a value that only exists at runtime) can't be checked. They
-are counted as _skipped_ in the summary, and `--verbose` lists them, so the blind spot stays
-visible.
-
-### In source
-
-Each selector is matched against what your source can render, in three tiers:
-
-| Tier    | What it means                                     | Example in source                                          |
-| ------- | ------------------------------------------------- | ---------------------------------------------------------- |
-| exact   | The value is written on a test attribute          | `<button data-test="save">`                                |
-| pattern | A composed value on a test attribute              | ``:data-test="`${dataTest}-card`"`` matches `revenue-card` |
-| loose   | The value appears as a string elsewhere in source | `const SAVE = 'save'` bound later with `:data-test="SAVE"` |
-
-The pattern tier is what makes shared and nested components work: a `Card` component that appends
-`-card` to whatever `data-test` it receives matches every `*-card` selector.
-
-The loose tier exists because attribute values are often passed through props, constants and
-computed values before they reach the template. It keeps the check from failing on a selector the
-app really does render. Use `--strict` to turn it off if your values are always written on the
-attribute.
-
-## Use it in a pre-commit hook
-
-The check always looks at the whole project, because deleting an attribute in one file breaks a
-test in another. Unchanged files are served from a cache, so this stays fast.
-
-**husky**
+**Pre-commit, with [husky](https://typicode.github.io/husky/)**
 
 ```sh
 # .husky/pre-commit
 npx selector-check --max-time 2000
 ```
 
-**lint-staged**
+`--max-time` makes the hook give up and exit 0 if the check is ever slower than the budget, so it
+can never hold up a commit.
+
+**Pre-commit, with [lint-staged](https://github.com/lint-staged/lint-staged)**
 
 ```json
 {
   "lint-staged": {
-    "{src,cypress}/**/*": "selector-check --max-time 2000"
+    "{src,cypress,e2e,tests}/**/*": "selector-check --max-time 2000"
   }
 }
 ```
 
-lint-staged appends the staged file names; they are ignored.
+lint-staged appends the staged file names; they are ignored. The check always looks at the whole
+project, because deleting an attribute in one file breaks a test in another. Unchanged files are
+served from a cache, so this stays fast.
 
-**GitHub Actions**
+**CI**
 
 ```yaml
-- run: npx selector-check
+- run: npm run check:selectors
 ```
 
-`--max-time` makes the hook give up and exit 0 if the check is ever slower than the budget, so it
-can never hold up a commit. Leave it off in CI, where the check should always complete.
+Leave `--max-time` off in CI, where the check should always complete.
+
+**Next to other linters**
+
+It is an ordinary command with ordinary exit codes, so it chains like any other check:
+
+```json
+{
+  "scripts": {
+    "lint": "eslint . && knip && selector-check"
+  }
+}
+```
+
+## What it understands
+
+### In tests
+
+- **Raw attribute selectors**, wherever they appear: `cy.get('[data-test="save"]')`,
+  `page.locator('[data-testid="save"]')`, `.find('[data-cy^="row-"]')`.
+- **Test-id queries**: Playwright's `getByTestId('save')` and the Testing Library queries of the
+  same family (`findByTestId`, `queryByTestId`, and so on). If `playwright.config` sets
+  `testIdAttribute`, that attribute is checked too.
+- **Your own helpers, detected automatically.** If a function builds a selector from one of its
+  parameters, its call sites are checked:
+
+  ```ts
+  // Cypress
+  export const el = (name: string) => cy.get(`[data-test="${name}"]`);
+  export const card = (name: string) => el(`${name}-card`); // helpers built on helpers too
+  Cypress.Commands.add("getBySel", (name) => cy.get(`[data-test=${name}]`));
+
+  // Playwright
+  class TodoPage {
+    constructor(private page: Page) {}
+    item(id: number) {
+      return this.page.getByTestId(`todo-${id}`);
+    }
+  }
+  ```
+
+  `el('save')`, `card('revenue')`, `cy.getBySel('email')` and `todoPage.item(3)` are then checked
+  as `save`, `revenue-card`, `email` and `todo-3`. The names don't matter: a helper is recognised
+  by the selector it builds, not by what it is called.
+
+  Detection needs the attribute name written in the selector string. A helper that lives in a
+  package, or builds the selector as `` `[${ATTR}="${name}"]` ``, has to be listed under `helpers`
+  in the config.
+
+- **Values that aren't written inline**: constants, enums, object members, imports and re-exports,
+  ternaries, loops over constant arrays, and functions that return selector strings.
+- **Partly dynamic values.** ``el(`row-${id}`)`` is checked as the pattern `row-*`.
+
+Selectors that are entirely dynamic (a value that only exists at runtime, or a regular expression)
+can't be checked. They are counted as _skipped_ in the summary, and `--verbose` lists them, so the
+blind spot stays visible.
+
+### In source
+
+Each selector is matched against what your source can render, in three tiers:
+
+| Tier    | What it means                                     | Example in source                                         |
+| ------- | ------------------------------------------------- | --------------------------------------------------------- |
+| exact   | The value is written on a test attribute          | `<button data-test="save">`                               |
+| pattern | A composed value on a test attribute              | ``data-testid={`${testId}-card`}`` matches `revenue-card` |
+| loose   | The value appears as a string elsewhere in source | `TEST_IDS.save` defined in another file                   |
+
+Attributes are read from Vue templates (`data-test="x"`, `:data-test="..."`), JSX
+(`data-testid="x"`, `data-testid={...}`) and objects (`{ 'data-testid': 'x' }`). Expressions are
+followed through ternaries, concatenation, template strings and string constants declared in the
+same file. Props that hand a test id to a child component (`dataTest`, `dataTestId`, `testId`)
+count as the attribute.
+
+The pattern tier is what makes shared and nested components work: a `Card` component that appends
+`-card` to whatever test id it receives matches every `*-card` selector.
+
+The loose tier exists because attribute values are often passed through props, shared constants
+and computed values before they reach the markup. It keeps the check from failing on a selector
+the app really does render. Use `--strict` to turn it off if your values are always written on the
+attribute.
 
 ## Options
 
@@ -148,6 +210,9 @@ can never hold up a commit. Leave it off in CI, where the check should always co
 ```
 
 Exit codes: `0` every selector was found, `1` at least one is missing, `2` configuration error.
+
+`--json` prints the full result (findings with file, line, column and suggestion, plus the
+statistics) for tools that post review comments or build their own report.
 
 ## Configuration
 
@@ -193,6 +258,19 @@ To skip a single line, put a comment on it or on the line above:
 el("beta-banner").should("not.exist");
 ```
 
+### Tests and frontend in different places
+
+Globs may point outside the project root, so tests kept apart from the frontend work as long as
+both are checked out. Run the check from the test project and point `source` at the frontend:
+
+```js
+export default defineConfig({
+  source: ["../frontend/src/**/*.{vue,ts}"],
+});
+```
+
+In CI, check out both repositories side by side before running it.
+
 ## Use it from code
 
 ```js
@@ -225,17 +303,28 @@ That means it can miss some drift:
   rendered as `data-test`.
 - **Imports through path aliases** (`@/support/...`) are resolved by name: the value is used only
   if exactly one test file declares that name.
+- **Component tests that render their own markup** are not meant to be checked. A unit test that
+  renders `<div data-testid="x" />` inline and then queries for `x` would be reported, because
+  test files are not source. Keep such files out of `tests`.
 
 ## Development
 
 ```sh
 npm install
 npm test          # unit tests and the fixture projects in test/fixtures
+npm run typecheck
 npm run bench     # times cold and warm runs on a generated 1,800-file project
 ```
 
 Each supported combination has a small project under `test/fixtures` with drift planted in it;
 the tests assert that exactly that drift is reported.
+
+To try a local build against a real project:
+
+```sh
+npm run build
+node bin/selector-check.js --cwd /path/to/project --verbose
+```
 
 ## License
 

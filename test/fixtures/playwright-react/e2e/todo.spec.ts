@@ -1,0 +1,28 @@
+import { expect, test } from '@playwright/test'
+import { TodoPage } from './pages/TodoPage'
+import { TEST_IDS } from './testIds'
+
+test('adds a todo', async ({ page }) => {
+  const todo = new TodoPage(page)
+  await page.getByTestId('new-todo-form').waitFor()
+  await todo.input.fill('milk')
+  await page.getByTestId('add-todo').click()
+  await page.getByTestId('add-todo-btn').click() // drift: renamed to add-todo
+  await expect(todo.item(1)).toBeVisible()
+  await expect(page.getByTestId('status-done')).toHaveCount(0)
+  await expect(page.getByTestId('status-archived')).toHaveCount(0) // no such status
+  await expect(page.getByTestId(/todo-\d+/)).toHaveCount(1) // a RegExp can't be checked
+})
+
+test('filters and layout', async ({ page }) => {
+  const todo = new TodoPage(page)
+  await todo.filterButton('active').click()
+  await todo.filterButton('completed').click() // no such filter
+  await expect(todo.card('stats')).toBeVisible()
+  await expect(page.getByTestId('stats-card-title')).toHaveText('Stats')
+  await expect(page.locator('[data-testid="app-footer"]')).toBeVisible()
+  await page.locator('[data-testid="clear-completed"] >> text=Clear').click()
+  await expect(page.locator('[data-testid="sidebar"]')).toBeHidden() // removed
+  await expect(page.getByTestId(TEST_IDS.emptyState)).toBeVisible()
+  await expect(page.getByTestId(TEST_IDS.banner)).toBeHidden() // removed
+})

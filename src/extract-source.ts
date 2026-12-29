@@ -32,12 +32,24 @@ export interface SourceMatchers {
 /** Evaluates a bound-attribute expression to the patterns it can produce. */
 export type ExpressionEvaluator = (expression: string) => string[];
 
+/**
+ * Makes an evaluator for one file, given the string constants that file declares
+ * (name -> possible values), so `data-testid={SAVE}` resolves when `SAVE` is local.
+ */
+export type EvaluatorFactory = (
+  constants: Record<string, string[]>,
+) => ExpressionEvaluator;
+
 export function sourceMatchers(attributes: string[]): SourceMatchers {
   // `data-testid` is also written `dataTestid` / `dataTestId` when passed as a prop
   const camel = attributes.flatMap((attr) => {
     const name = camelCase(attr);
     return [name, name.replace(/id$/, "Id")];
   });
+  // The usual prop names for handing a test id down to a child component
+  if (attributes.some((attr) => /^data-test-?id$/.test(attr))) {
+    camel.push("testId", "testID");
+  }
   const all = namesPattern([...new Set([...attributes, ...camel])]);
   const bare = namesPattern([...new Set(camel)]);
   const quoted = namesPattern([...new Set([...attributes, ...camel])]);
@@ -76,7 +88,10 @@ export const templateToPattern = (body: string) =>
   collapse(body.replace(/\$\{[^}]*\}/g, WILD));
 
 /** Reads a JS string or template literal starting at `index`; returns its pattern. */
-function readLiteral(text: string, index: number): string | undefined {
+function readLiteral(
+  text: string,
+  index: number,
+): { value: string; end: number } | undefined {
   const quote = text[index];
   let value = "";
   for (let i = index + 1; i < text.length; i++) {
@@ -84,7 +99,10 @@ function readLiteral(text: string, index: number): string | undefined {
     if (ch === "\\") {
       value += text[++i] ?? "";
     } else if (ch === quote) {
-      return quote === "`" ? templateToPattern(value) : value;
+      return {
+        value: quote === "`" ? templateToPattern(value) : value,
+        end: i + 1,
+      };
     } else if (ch === "\n" && quote !== "`") {
       return undefined;
     } else {
@@ -92,6 +110,25 @@ function readLiteral(text: string, index: number): string | undefined {
     }
   }
   return undefined;
+}
+
+const CONSTANT =
+  /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=\s*(?=['"`])/g;
+/** What may follow a literal for it to be the whole initializer. */
+const END_OF_INITIALIZER = /^[ \t]*(?:;|\r?\n|$|as\s+const\b)/;
+
+/** `const NAME = 'value'` declarations anywhere in the file, by name. */
+function stringConstants(text: string): Record<string, string[]> {
+  const constants: Record<string, string[]> = Object.create(null);
+  for (const match of text.matchAll(CONSTANT)) {
+    const literal = readLiteral(text, match.index + match[0].length);
+    if (!literal) continue;
+    if (!END_OF_INITIALIZER.test(text.slice(literal.end, literal.end + 16))) {
+      continue; // `'a' + b`, `'a'.toUpperCase()`: not a plain string
+    }
+    (constants[match[1]!] ??= []).push(literal.value);
+  }
+  return constants;
 }
 
 /** Reads the `{ ... }` of a JSX attribute starting at the opening brace. */
@@ -108,7 +145,7 @@ function readBraces(text: string, index: number): string | undefined {
 export function extractSource(
   text: string,
   matchers: SourceMatchers,
-  evaluate: ExpressionEvaluator,
+  makeEvaluator: EvaluatorFactory,
 ): SourceFacts {
   const exact = new Map<string, number>();
   const patterns = new Set<string>();
@@ -147,6 +184,13 @@ export function extractSource(
   for (const match of text.matchAll(matchers.staticAttr)) {
     addAttribute(match[1] ?? match[2] ?? "", match.index);
   }
+  // Only built when the file has an expression to evaluate
+  let evaluator: ExpressionEvaluator | undefined;
+  const evaluate: ExpressionEvaluator = (expression) => {
+    evaluator ??= makeEvaluator(stringConstants(text));
+    return evaluator(expression);
+  };
+
   for (const match of text.matchAll(matchers.boundAttr)) {
     for (const value of evaluate(match[1] ?? match[2] ?? ""))
       addAttribute(value, match.index);
@@ -157,8 +201,8 @@ export function extractSource(
     for (const value of evaluate(expression)) addAttribute(value, match.index);
   }
   for (const match of text.matchAll(matchers.objectKey)) {
-    const value = readLiteral(text, match.index + match[0].length);
-    if (value !== undefined) addAttribute(value, match.index);
+    const literal = readLiteral(text, match.index + match[0].length);
+    if (literal) addAttribute(literal.value, match.index);
   }
 
   for (const match of text.matchAll(/(['"])([A-Za-z0-9][\w-]{0,79})\1/g)) {

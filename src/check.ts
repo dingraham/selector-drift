@@ -12,6 +12,7 @@ import { cssMatchers } from "./css.js";
 import {
   extractSource,
   sourceMatchers,
+  type EvaluatorFactory,
   type SourceFacts,
 } from "./extract-source.js";
 import {
@@ -25,7 +26,15 @@ import {
 import { listFiles, matcher, type FileEntry } from "./files.js";
 import { UseResolver } from "./link.js";
 import { Corpus, type Tier } from "./match.js";
-import { Linker, WILD, display, isPureWildcard } from "./sym.js";
+import {
+  DYN,
+  Linker,
+  WILD,
+  alt,
+  display,
+  isPureWildcard,
+  type Sym,
+} from "./sym.js";
 
 export interface CheckOptions extends Config {
   /** Project root. Default: process.cwd(). */
@@ -187,28 +196,37 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
   // --- Source: what can the app render? ------------------------------------
   const corpus = new Corpus(config.strict);
   const matchers = sourceMatchers(config.attributes);
-  const expressionLinker = new Linker(new Map());
-  const expressionCache = new Map<string, string[]>();
+  // Parsing is the expensive part, so lowered expressions are shared across files;
+  // evaluation is per file because it depends on that file's constants.
+  const lowered = new Map<string, Sym>();
   let sourceParser: Parser | undefined;
-  const evaluate = (expression: string): string[] => {
-    let values = expressionCache.get(expression);
-    if (!values) {
+  const lowerSource = (expression: string): Sym => {
+    let sym = lowered.get(expression);
+    if (sym === undefined) {
       try {
         const { program } = sourceParser!.parseSync(
           "expression.tsx",
           `(${expression})`,
           { lang: "tsx" },
         );
-        values = expressionLinker.strings(lowerExpression(program), {
-          file: "",
-          env: null,
-        });
+        sym = lowerExpression(program);
       } catch {
-        values = [WILD];
+        sym = DYN;
       }
-      expressionCache.set(expression, values);
+      lowered.set(expression, sym);
     }
-    return values;
+    return sym;
+  };
+  const makeEvaluator: EvaluatorFactory = (constants) => {
+    const decls: Record<string, Sym> = {};
+    for (const [name, values] of Object.entries(constants)) {
+      decls[name] = alt(values);
+    }
+    const linker = new Linker(
+      new Map([["", { imports: {}, stars: [], decls }]]),
+    );
+    return (expression) =>
+      linker.strings(lowerSource(expression), { file: "", env: null });
   };
   for (const entry of sourceEntries) {
     let fileFacts: SourceFacts | undefined = cache.getSource(entry);
@@ -219,7 +237,7 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
       fileFacts = extractSource(
         readFileSync(entry.abs, "utf8"),
         matchers,
-        evaluate,
+        makeEvaluator,
       );
       cache.setSource(entry, fileFacts);
     }
