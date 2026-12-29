@@ -6,11 +6,11 @@
   "author": "David Ingraham",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dingraham/selector-check.git"
+    "url": "git+https://github.com/dingraham/selector-drift.git"
   },
-  "homepage": "https://github.com/dingraham/selector-check#readme",
+  "homepage": "https://github.com/dingraham/selector-drift#readme",
   "bugs": {
-    "url": "https://github.com/dingraham/selector-check/issues"
+    "url": "https://github.com/dingraham/selector-drift/issues"
   },
   "type": "module",
   "bin": {
