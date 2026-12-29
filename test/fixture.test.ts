@@ -24,8 +24,8 @@ describe("cypress + vue fixture", () => {
       "cypress/e2e/dashboard.cy.ts:33 tab-profile",
       "cypress/e2e/login.cy.ts:8 login-submit-btn",
       "cypress/e2e/login.cy.ts:12 login-pasword",
-      "cypress/e2e/login.cy.ts:13 login-remember",
-      "cypress/e2e/login.cy.ts:16 legacy-banner",
+      "cypress/e2e/login.cy.ts:14 login-remember",
+      "cypress/e2e/login.cy.ts:18 legacy-banner",
     ]);
   });
 
