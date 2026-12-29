@@ -14,50 +14,74 @@ export const namesPattern = (names: string[]) =>
     .join("|");
 
 export interface CssMatchers {
-  /** Cheap test: does this text contain an attribute selector for one of our attributes? */
+  /** Cheap test: does this text contain a selector for one of our attributes? */
   marker: RegExp;
-  /** Global regex capturing operator and value of each attribute selector. */
+  /** CSS: `[data-test="x"]`, capturing operator and value. */
   selector: RegExp;
+  /** XPath: `@data-test="x"`. */
+  xpath: RegExp;
+  /** XPath: `contains(@data-test, "x")`, `starts-with(...)`, `ends-with(...)`. */
+  xpathFunction: RegExp;
 }
 
 export function cssMatchers(attributes: string[]): CssMatchers {
   const names = namesPattern(attributes);
   return {
-    marker: new RegExp(`\\[\\s*(?:${names})\\s*[~|^$*]?=`),
+    marker: new RegExp(
+      `\\[\\s*(?:${names})\\s*[~|^$*]?=|@(?:${names})\\s*[=,]`,
+    ),
     selector: new RegExp(
       `\\[\\s*(?:${names})\\s*([~|^$*]?)=\\s*(?:"([^"]*)"|'([^']*)'|([^\\]\\s"']+))(?:\\s+[iIsS])?\\s*\\]`,
+      "g",
+    ),
+    xpath: new RegExp(`@(?:${names})\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "g"),
+    xpathFunction: new RegExp(
+      `(contains|starts-with|ends-with)\\(\\s*@(?:${names})\\s*,\\s*(?:"([^"]*)"|'([^']*)')\\s*\\)`,
       "g",
     ),
   };
 }
 
+/** Applies a CSS attribute operator (or its XPath equivalent) to a value. */
+export function applyOperator(operator: string, value: string): string {
+  switch (operator) {
+    case "^":
+    case "|":
+    case "starts-with":
+      return collapse(value + WILD);
+    case "$":
+    case "ends-with":
+      return collapse(WILD + value);
+    case "*":
+    case "~":
+    case "contains":
+      return collapse(WILD + value + WILD);
+    default:
+      return value;
+  }
+}
+
 /**
- * Extracts the attribute values a CSS selector string asks for, as patterns.
- * `[data-test^="row-"]` becomes `row-*`, `[data-test*="row"]` becomes `*row*`, and so on.
+ * Extracts the attribute values a CSS or XPath selector string asks for, as patterns.
+ * `[data-test^="row-"]` becomes `row-*`, `contains(@data-test, "row")` becomes `*row*`.
  */
 export function extractAttrValues(
-  css: string,
+  selector: string,
   matchers: CssMatchers,
 ): string[] {
   const values: string[] = [];
-  for (const match of css.matchAll(matchers.selector)) {
-    const operator = match[1];
+  for (const match of selector.matchAll(matchers.selector)) {
     const value = match[2] ?? match[3] ?? match[4] ?? "";
-    if (!value) continue;
-    switch (operator) {
-      case "^":
-      case "|":
-        values.push(collapse(value + WILD));
-        break;
-      case "$":
-        values.push(collapse(WILD + value));
-        break;
-      case "*":
-      case "~":
-        values.push(collapse(WILD + value + WILD));
-        break;
-      default:
-        values.push(value);
+    if (value) values.push(applyOperator(match[1]!, value));
+  }
+  if (selector.includes("@")) {
+    for (const match of selector.matchAll(matchers.xpath)) {
+      const value = match[1] ?? match[2] ?? "";
+      if (value) values.push(value);
+    }
+    for (const match of selector.matchAll(matchers.xpathFunction)) {
+      const value = match[2] ?? match[3] ?? "";
+      if (value) values.push(applyOperator(match[1]!, value));
     }
   }
   return values;

@@ -41,3 +41,21 @@ declare namespace JSX {
     [element: string]: any
   }
 }
+
+// Mocha hooks
+declare function before(fn: () => void | Promise<void>): void
+
+// Selenium
+declare module 'selenium-webdriver' {
+  export type WebDriver = any
+  export const Builder: any
+  export const By: any
+  export const until: any
+}
+
+// Angular
+declare module '@angular/core' {
+  export const Component: any
+  export const Input: any
+  export const HostBinding: any
+}

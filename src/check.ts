@@ -23,6 +23,7 @@ import {
   type Parsed,
   type TestFacts,
 } from "./extract-tests.js";
+import { analyzeText, textMatchers } from "./extract-text.js";
 import { listFiles, matcher, type FileEntry } from "./files.js";
 import { UseResolver } from "./link.js";
 import { Corpus, type Tier } from "./match.js";
@@ -105,6 +106,8 @@ interface Parser {
   ): { program: unknown };
 }
 
+const isScript = (file: string) => /\.[cm]?[jt]sx?$/.test(file);
+
 const languageOf = (file: string) =>
   /\.[cm]?ts$/.test(file) ? "ts" : file.endsWith(".tsx") ? "tsx" : "jsx";
 
@@ -135,7 +138,17 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
   };
 
   const { testEntries, sourceEntries } = findFiles(config);
-  const cache = Cache.open(cwd, VERSION, config.attributes, useCache);
+  const cache = Cache.open(
+    cwd,
+    VERSION,
+    // Text-extracted files bake configured helpers into their facts
+    [
+      ...config.attributes,
+      "|",
+      ...config.helpers.map((h) => `${h.name}:${h.arg}`),
+    ],
+    useCache,
+  );
 
   let parser: Parser | undefined;
   const parse = async (entry: FileEntry): Promise<Parsed> => {
@@ -149,15 +162,21 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
 
   // --- Tests, phase A: per-file facts -------------------------------------
   const css = cssMatchers(config.attributes);
+  const text = textMatchers(config.attributes, config.helpers);
   const facts = new Map<string, TestFacts>();
   const parsed = new Map<string, Parsed>();
   for (const entry of testEntries) {
     tick();
     let fileFacts = cache.getTest(entry);
     if (!fileFacts) {
-      const file = await parse(entry);
-      parsed.set(entry.rel, file);
-      fileFacts = analyze(file, css);
+      if (isScript(entry.rel)) {
+        const file = await parse(entry);
+        parsed.set(entry.rel, file);
+        fileFacts = analyze(file, css);
+      } else {
+        // Java, Python, C# and friends: read selectors straight from the text
+        fileFacts = analyzeText(readFileSync(entry.abs, "utf8"), text);
+      }
       cache.setTest(entry, fileFacts);
     }
     facts.set(entry.rel, fileFacts);
@@ -238,6 +257,7 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
         readFileSync(entry.abs, "utf8"),
         matchers,
         makeEvaluator,
+        /\.[cm]?[jt]s$/.test(entry.rel),
       );
       cache.setSource(entry, fileFacts);
     }

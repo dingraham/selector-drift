@@ -121,6 +121,16 @@ const TEST_PRESETS: Preset[] = [
     // Replaced by `testDir` from playwright.config when it names a directory
     globs: inDirs(["tests", "e2e", "playwright"], SCRIPT),
   },
+  {
+    name: "webdriverio",
+    dependency: ["webdriverio", "@wdio/cli"],
+    globs: inDirs(["test", "tests", "e2e"], SCRIPT),
+  },
+  {
+    name: "selenium",
+    dependency: ["selenium-webdriver"],
+    globs: inDirs(["test", "tests", "e2e"], SCRIPT),
+  },
 ];
 
 const SOURCE_PRESETS: Preset[] = [
@@ -147,16 +157,24 @@ const SOURCE_PRESETS: Preset[] = [
     dependency: ["next"],
     globs: inDirs(["src", "app", "components", "pages"], SCRIPT),
   },
+  {
+    name: "angular",
+    dependency: ["@angular/core"],
+    globs: [`src/**/*.{html,${EXTENSIONS}}`],
+  },
 ];
 
 const FALLBACK_TESTS = inDirs(["cypress", "e2e", "tests", "test"], SCRIPT);
 const FALLBACK_SOURCE = [`src/**/*.{vue,html,${EXTENSIONS}}`];
 
 /**
- * Query functions whose first argument is a test-id value: Playwright's `getByTestId` and
- * the Testing Library family. Always recognised; no configuration needed.
+ * Query functions whose first argument is a test-id value: Playwright's `getByTestId` (in
+ * each of its language bindings) and the Testing Library family. Always recognised.
  */
 const BUILTIN_HELPERS = [
+  // Playwright for Python and .NET
+  "get_by_test_id",
+  "GetByTestId",
   "getByTestId",
   "getAllByTestId",
   "queryByTestId",

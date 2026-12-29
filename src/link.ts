@@ -60,6 +60,7 @@ export class UseResolver {
 
   private evaluate(body: Body, ctx: Ctx, depth: number): string[] | null {
     if (depth > MAX_HELPER_DEPTH) return [WILD];
+    if ("v" in body) return body.v;
     if ("css" in body) {
       return this.linker
         .strings(body.css, ctx, depth)

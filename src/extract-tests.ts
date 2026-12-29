@@ -23,6 +23,8 @@ type Node = any;
 /** What a use site asks for: a raw CSS string, or a call to a selector helper. */
 export type Body =
   | { css: Sym }
+  /** Values already known (read from a file we don't parse). */
+  | { v: string[] }
   /** m: 0 = bare call `el()`, 1 = method call `page.el()`, 2 = Cypress chain `cy.el()` */
   | { h: string; a: Sym[]; m: 0 | 1 | 2 };
 
@@ -702,6 +704,15 @@ function helperIdentity(
         off: hasSubject ? 1 : 0,
         top: false,
       };
+    }
+    // WebdriverIO: browser.addCommand('name', fn)
+    if (
+      callee.type === "MemberExpression" &&
+      callee.property?.name === "addCommand" &&
+      first?.type === "Literal" &&
+      typeof first.value === "string"
+    ) {
+      return { n: first.value, st: "member", off: 0, top: false };
     }
   }
   return undefined;

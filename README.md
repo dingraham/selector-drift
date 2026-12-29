@@ -28,10 +28,11 @@ spec files takes about 100 ms.
 
 ## Status
 
-|                 | Supported now             | Planned               |
-| --------------- | ------------------------- | --------------------- |
-| Test frameworks | Cypress, Playwright       | Selenium, WebdriverIO |
-| Frontends       | Vue, Nuxt, React, Next.js | Angular               |
+|                 | Supported                                                                                                                                                    |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Test frameworks | Cypress, Playwright, WebdriverIO, Selenium                                                                                                                   |
+| Test languages  | JavaScript and TypeScript in full; Java, Python, C# and others for selectors written out as strings ([details](#tests-in-java-python-c-or-another-language)) |
+| Frontends       | Vue, Nuxt, React, Next.js, Angular                                                                                                                           |
 
 Requires Node.js 22 or later.
 
@@ -53,14 +54,17 @@ Most projects need no configuration. Your test framework and frontend are detect
 `package.json`, and these attributes are checked: `data-test`, `data-testid`, `data-test-id`,
 `data-cy`, `data-qa`.
 
-| If you use | Tests are read from                                                           | Source is read from                                 |
-| ---------- | ----------------------------------------------------------------------------- | --------------------------------------------------- |
-| Cypress    | `cypress/`, `src/**/*.cy.*`                                                   |                                                     |
-| Playwright | `testDir` from `playwright.config`, otherwise `tests/`, `e2e/`, `playwright/` |                                                     |
-| Vue        |                                                                               | `src/`                                              |
-| Nuxt       |                                                                               | `src/`, `app/`, `components/`, `pages/`, `layouts/` |
-| React      |                                                                               | `src/`                                              |
-| Next.js    |                                                                               | `src/`, `app/`, `components/`, `pages/`             |
+| If you use                      | Tests are read from                                                           | Source is read from                                 |
+| ------------------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------- |
+| Cypress                         | `cypress/`, `src/**/*.cy.*`                                                   |                                                     |
+| Playwright                      | `testDir` from `playwright.config`, otherwise `tests/`, `e2e/`, `playwright/` |                                                     |
+| WebdriverIO                     | `test/`, `tests/`, `e2e/`                                                     |                                                     |
+| Selenium (`selenium-webdriver`) | `test/`, `tests/`, `e2e/`                                                     |                                                     |
+| Vue                             |                                                                               | `src/`                                              |
+| Nuxt                            |                                                                               | `src/`, `app/`, `components/`, `pages/`, `layouts/` |
+| React                           |                                                                               | `src/`                                              |
+| Next.js                         |                                                                               | `src/`, `app/`, `components/`, `pages/`             |
+| Angular                         |                                                                               | `src/` (templates and components)                   |
 
 If your files live elsewhere, set `tests` and `source` in the [configuration](#configuration).
 
@@ -135,7 +139,10 @@ It is an ordinary command with ordinary exit codes, so it chains like any other 
 ### In tests
 
 - **Raw attribute selectors**, wherever they appear: `cy.get('[data-test="save"]')`,
-  `page.locator('[data-testid="save"]')`, `.find('[data-cy^="row-"]')`.
+  `page.locator('[data-testid="save"]')`, `$('[data-test="save"]')`,
+  `By.css('[data-cy^="row-"]')`.
+- **XPath**: `By.xpath('//*[@data-test="save"]')`, including `contains(@data-test, "row")` and
+  `starts-with(...)`.
 - **Test-id queries**: Playwright's `getByTestId('save')` and the Testing Library queries of the
   same family (`findByTestId`, `queryByTestId`, and so on). If `playwright.config` sets
   `testIdAttribute`, that attribute is checked too.
@@ -155,6 +162,12 @@ It is an ordinary command with ordinary exit codes, so it chains like any other 
       return this.page.getByTestId(`todo-${id}`);
     }
   }
+
+  // Selenium
+  export const byTest = (name: string) => By.css(`[data-test="${name}"]`);
+
+  // WebdriverIO
+  browser.addCommand("byTest", (name) => $(`[data-test="${name}"]`));
   ```
 
   `el('save')`, `card('revenue')`, `cy.getBySel('email')` and `todoPage.item(3)` are then checked
@@ -183,11 +196,17 @@ Each selector is matched against what your source can render, in three tiers:
 | pattern | A composed value on a test attribute              | ``data-testid={`${testId}-card`}`` matches `revenue-card` |
 | loose   | The value appears as a string elsewhere in source | `TEST_IDS.save` defined in another file                   |
 
-Attributes are read from Vue templates (`data-test="x"`, `:data-test="..."`), JSX
-(`data-testid="x"`, `data-testid={...}`) and objects (`{ 'data-testid': 'x' }`). Expressions are
-followed through ternaries, concatenation, template strings and string constants declared in the
-same file. Props that hand a test id to a child component (`dataTest`, `dataTestId`, `testId`)
-count as the attribute.
+Attributes are read from:
+
+- **Vue templates**: `data-test="x"`, `:data-test="..."`
+- **JSX**: `data-testid="x"`, `data-testid={...}`
+- **Angular templates**, in `.html` files and inline: `data-test="x"`, `[attr.data-test]="..."`,
+  `attr.data-test="row-{{ id }}"`, `@HostBinding('attr.data-test')` and `host` metadata
+- **Objects**: `{ 'data-testid': 'x' }`
+
+Expressions are followed through ternaries, concatenation, template strings and string constants
+or class fields declared in the same file. Props and inputs that hand a test id to a child
+component (`dataTest`, `dataTestId`, `testId`) count as the attribute.
 
 The pattern tier is what makes shared and nested components work: a `Card` component that appends
 `-card` to whatever test id it receives matches every `*-card` selector.
@@ -271,6 +290,30 @@ export default defineConfig({
 
 In CI, check out both repositories side by side before running it.
 
+### Tests in Java, Python, C# or another language
+
+JavaScript and TypeScript tests are parsed, which is what makes helper detection and value
+resolution possible. Test files in any other language are read as text. Point `tests` at them:
+
+```js
+export default defineConfig({
+  tests: ["src/test/java/**/*.java"],
+  source: ["../frontend/src/**/*.{html,ts}"],
+});
+```
+
+In those files the check finds:
+
+- selectors written out in one string: `By.cssSelector("[data-test='save']")`,
+  `By.xpath("//*[@data-test='save']")`
+- Playwright's `getByTestId("save")`, `get_by_test_id("save")` and `GetByTestId("save")`
+- calls to helpers you list under `helpers`, when the value is a string literal in the first
+  argument: `byTest("save")`
+
+Interpolated parts (`{name}`, `${name}`, `%s`) become wildcards. A selector assembled by
+concatenation, or a helper called with a variable, can't be read; concatenated selectors are
+counted as skipped.
+
 ## Use it from code
 
 ```js
@@ -303,6 +346,9 @@ That means it can miss some drift:
   rendered as `data-test`.
 - **Imports through path aliases** (`@/support/...`) are resolved by name: the value is used only
   if exactly one test file declares that name.
+- **Tests in languages other than JavaScript and TypeScript are read as text.** Helpers are not
+  detected and constants are not followed there; see
+  [the section above](#tests-in-java-python-c-or-another-language).
 - **Component tests that render their own markup** are not meant to be checked. A unit test that
   renders `<div data-testid="x" />` inline and then queries for `x` would be reported, because
   test files are not source. Keep such files out of `tests`.

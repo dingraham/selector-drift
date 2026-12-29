@@ -27,6 +27,9 @@ export interface SourceMatchers {
   boundAttr: RegExp;
   jsxAttr: RegExp;
   objectKey: RegExp;
+  angularBound: RegExp;
+  angularStatic: RegExp;
+  hostBinding: RegExp;
 }
 
 /** Evaluates a bound-attribute expression to the patterns it can produce. */
@@ -50,6 +53,7 @@ export function sourceMatchers(attributes: string[]): SourceMatchers {
   if (attributes.some((attr) => /^data-test-?id$/.test(attr))) {
     camel.push("testId", "testID");
   }
+  const names = namesPattern(attributes);
   const all = namesPattern([...new Set([...attributes, ...camel])]);
   const bare = namesPattern([...new Set(camel)]);
   const quoted = namesPattern([...new Set([...attributes, ...camel])]);
@@ -69,6 +73,22 @@ export function sourceMatchers(attributes: string[]): SourceMatchers {
     // { 'data-test': value } / { dataTest: value }
     objectKey: new RegExp(
       `(?:(['"])(?:${quoted})\\1|(?<![\\w$.\\-])(?:${bare}))\\s*:\\s*(?=['"\`])`,
+      "g",
+    ),
+    // Angular: [attr.data-test]="expression", [dataTest]="expression" on a component, and
+    // the same keys in `host: { '[attr.data-test]': 'expression' }`
+    angularBound: new RegExp(
+      `\\[(?:attr\\.(?:${names})|(?:${bare}))\\]['"]?\\s*[=:]\\s*(?:"([^"]*)"|'([^']*)')`,
+      "g",
+    ),
+    // Angular: attr.data-test="row-{{ id }}"
+    angularStatic: new RegExp(
+      `(?<![\\w\\[])attr\\.(?:${names})\\s*=\\s*(?:"([^"\\n]*)"|'([^'\\n]*)')`,
+      "g",
+    ),
+    // Angular: @HostBinding('attr.data-test') testId = 'value'
+    hostBinding: new RegExp(
+      `@HostBinding\\(\\s*['"]attr\\.(?:${names})['"]\\s*\\)\\s*(?:(?:public|private|protected|readonly)\\s+)*[\\w$]+\\s*(?::[^=;\\n]+)?=\\s*(?=['"\`])`,
       "g",
     ),
   };
@@ -113,20 +133,44 @@ function readLiteral(
 }
 
 const CONSTANT =
-  /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=\s*(?=['"`])/g;
+  /\b(const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=\s*(?=['"`])/g;
+/** Class fields, optionally decorated: `@Input() readonly testId = 'save'`. */
+const CLASS_FIELD =
+  /^[ \t]*(?:@\w+\([^)\n]*\)\s*)*((?:(?:public|private|protected|readonly|static|override|declare)\s+)*)([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=\s*(?=['"`])/gm;
 /** What may follow a literal for it to be the whole initializer. */
 const END_OF_INITIALIZER = /^[ \t]*(?:;|\r?\n|$|as\s+const\b)/;
 
-/** `const NAME = 'value'` declarations anywhere in the file, by name. */
-function stringConstants(text: string): Record<string, string[]> {
+/**
+ * String-valued declarations anywhere in the file, by name: `const NAME = 'value'` and class
+ * fields. Anything that can be reassigned (or set from outside, like an `@Input()`) also gets
+ * a wildcard, since the initial value is only one of the values it can hold.
+ */
+function stringConstants(
+  text: string,
+  classFields: boolean,
+): Record<string, string[]> {
   const constants: Record<string, string[]> = Object.create(null);
-  for (const match of text.matchAll(CONSTANT)) {
-    const literal = readLiteral(text, match.index + match[0].length);
-    if (!literal) continue;
-    if (!END_OF_INITIALIZER.test(text.slice(literal.end, literal.end + 16))) {
-      continue; // `'a' + b`, `'a'.toUpperCase()`: not a plain string
+  const collect = (
+    regex: RegExp,
+    isFixed: (match: RegExpExecArray) => boolean,
+  ) => {
+    for (const match of text.matchAll(regex)) {
+      const literal = readLiteral(text, match.index + match[0].length);
+      if (!literal) continue;
+      if (!END_OF_INITIALIZER.test(text.slice(literal.end, literal.end + 16))) {
+        continue; // `'a' + b`, `'a'.toUpperCase()`: not a plain string
+      }
+      const values = (constants[match[2]!] ??= []);
+      values.push(literal.value);
+      if (!isFixed(match)) values.push(WILD);
     }
-    (constants[match[1]!] ??= []).push(literal.value);
+  };
+  collect(CONSTANT, (match) => match[1] === "const");
+  if (classFields) {
+    collect(
+      CLASS_FIELD,
+      (match) => match[1]!.includes("readonly") && !match[0].includes("@"),
+    );
   }
   return constants;
 }
@@ -146,6 +190,8 @@ export function extractSource(
   text: string,
   matchers: SourceMatchers,
   makeEvaluator: EvaluatorFactory,
+  /** Plain script file (not markup), where `name = 'value'` lines are class fields. */
+  isScript = false,
 ): SourceFacts {
   const exact = new Map<string, number>();
   const patterns = new Set<string>();
@@ -170,7 +216,11 @@ export function extractSource(
     return low + 1;
   };
 
-  const addAttribute = (value: string, offset: number) => {
+  const addAttribute = (raw: string, offset: number) => {
+    // Angular interpolation inside an attribute: `row-{{ id }}`
+    const value = raw.includes("{{")
+      ? collapse(raw.replace(/\{\{[^}]*\}\}/g, WILD))
+      : raw;
     if (!value || isPureWildcard(value)) return; // fully dynamic: nothing to learn here
     if (!value.includes(WILD)) {
       if (!exact.has(value)) exact.set(value, lineOf(offset));
@@ -187,7 +237,7 @@ export function extractSource(
   // Only built when the file has an expression to evaluate
   let evaluator: ExpressionEvaluator | undefined;
   const evaluate: ExpressionEvaluator = (expression) => {
-    evaluator ??= makeEvaluator(stringConstants(text));
+    evaluator ??= makeEvaluator(stringConstants(text, isScript));
     return evaluator(expression);
   };
 
@@ -199,6 +249,17 @@ export function extractSource(
     const expression = readBraces(text, match.index + match[0].length - 1);
     if (expression === undefined) continue;
     for (const value of evaluate(expression)) addAttribute(value, match.index);
+  }
+  for (const match of text.matchAll(matchers.angularBound)) {
+    for (const value of evaluate(match[1] ?? match[2] ?? ""))
+      addAttribute(value, match.index);
+  }
+  for (const match of text.matchAll(matchers.angularStatic)) {
+    addAttribute(match[1] ?? match[2] ?? "", match.index);
+  }
+  for (const match of text.matchAll(matchers.hostBinding)) {
+    const literal = readLiteral(text, match.index + match[0].length);
+    if (literal) addAttribute(literal.value, match.index);
   }
   for (const match of text.matchAll(matchers.objectKey)) {
     const literal = readLiteral(text, match.index + match[0].length);

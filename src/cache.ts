@@ -13,7 +13,7 @@ import type { TestFacts } from "./extract-tests.js";
 import type { FileEntry } from "./files.js";
 
 /** Bump when the shape or meaning of cached facts changes. */
-const FORMAT = 2;
+const FORMAT = 4;
 
 interface Entry {
   m: number;
@@ -43,13 +43,14 @@ export class Cache {
     private key: string,
   ) {}
 
+  /** `settings` is everything that changes what a file's facts look like. */
   static open(
     cwd: string,
     version: string,
-    attributes: string[],
+    settings: string[],
     enabled: boolean,
   ): Cache {
-    const key = `${FORMAT}|${version}|${attributes.join(",")}`;
+    const key = `${FORMAT}|${version}|${settings.join(",")}`;
     if (!enabled) return new Cache(undefined, key);
     const id = createHash("sha1").update(cwd).digest("hex").slice(0, 12);
     const dir = existsSync(path.join(cwd, "node_modules"))

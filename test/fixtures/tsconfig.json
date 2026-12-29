@@ -9,6 +9,7 @@
     "lib": ["ES2023", "DOM"],
     "types": [],
     "jsx": "preserve",
+    "experimentalDecorators": true,
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true
