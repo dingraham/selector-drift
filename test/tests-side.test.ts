@@ -63,13 +63,13 @@ describe("finding selectors in tests", () => {
     expect(result.missing[0]).toMatchObject({ line: 3, column: 8 });
   });
 
-  it("skips lines marked selector-check-ignore", async () => {
+  it("skips lines marked selector-drift-ignore", async () => {
     expect(
       await missing({
         ...SRC,
         "cypress/e2e/a.cy.ts": `
-          cy.get('[data-test="gone-a"]') // selector-check-ignore
-          // selector-check-ignore: behind a feature flag
+          cy.get('[data-test="gone-a"]') // selector-drift-ignore
+          // selector-drift-ignore: behind a feature flag
           cy.get('[data-test="gone-b"]')
           cy.get('[data-test="gone-c"]')
         `,

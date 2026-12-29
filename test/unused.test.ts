@@ -118,22 +118,22 @@ describe("keeping attributes out of the report", () => {
   const files = {
     "src/A.vue": `<template>
       <div data-test="used" />
-      <!-- selector-check-ignore: used by the analytics script -->
+      <!-- selector-drift-ignore: used by the analytics script -->
       <div data-test="analytics-hook" />
       <div data-test="legacy-banner" />
       <div data-test="plain-unused" />
     </template>`,
     "src/B.tsx": `export const B = () => (
       <>
-        {/* selector-check-ignore */}
+        {/* selector-drift-ignore */}
         <div data-testid="jsx-ignored" />
-        <div data-testid={\`\${id}-ignored-pattern\`} /> {/* selector-check-ignore */}
+        <div data-testid={\`\${id}-ignored-pattern\`} /> {/* selector-drift-ignore */}
       </>
     )`,
     ...spec("used"),
   };
 
-  it("selector-check-ignore in source, and the ignore option", async () => {
+  it("selector-drift-ignore in source, and the ignore option", async () => {
     expect(await unused(files, { ignore: ["legacy-*"] })).toEqual([
       "plain-unused",
     ]);
@@ -229,7 +229,7 @@ describe("modes", () => {
 
       const configured = project({
         ...files,
-        "selector-check.config.json": '{"unused":"error"}',
+        "selector-drift.config.json": '{"unused":"error"}',
       });
       expect(await main(["--cwd", configured, "--no-cache"])).toBe(1);
     } finally {

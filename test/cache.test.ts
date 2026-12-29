@@ -90,7 +90,7 @@ describe("limits and errors", () => {
 
       const badKey = project({
         ...files,
-        "selector-check.config.json": '{"atributes":["data-test"]}',
+        "selector-drift.config.json": '{"atributes":["data-test"]}',
       });
       expect(await main(["--cwd", badKey])).toBe(2);
       expect(error.mock.calls.at(-1)![0]).toContain(

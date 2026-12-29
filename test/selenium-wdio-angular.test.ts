@@ -129,7 +129,7 @@ describe("test files in other languages", () => {
           `    driver.findElements(By.cssSelector("[data-test^='row-']"));`,
           `    driver.findElement(By.cssSelector(String.format("[data-test='gone-%s']", id)));`,
           `    driver.findElement(By.cssSelector("[data-test='" + id + "']"));`,
-          `    // selector-check-ignore`,
+          `    // selector-drift-ignore`,
           `    driver.findElement(By.cssSelector("[data-test='ignored']"));`,
           `    page.getByTestId("gone-playwright");`,
           "  }",

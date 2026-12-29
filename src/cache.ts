@@ -54,8 +54,8 @@ export class Cache {
     if (!enabled) return new Cache(undefined, key);
     const id = createHash("sha1").update(cwd).digest("hex").slice(0, 12);
     const dir = existsSync(path.join(cwd, "node_modules"))
-      ? path.join(cwd, "node_modules", ".cache", "selector-check")
-      : path.join(os.tmpdir(), "selector-check");
+      ? path.join(cwd, "node_modules", ".cache", "selector-drift")
+      : path.join(os.tmpdir(), "selector-drift");
     const cache = new Cache(path.join(dir, `${id}.json`), key);
     try {
       const stored = JSON.parse(readFileSync(cache.file!, "utf8")) as CacheFile;

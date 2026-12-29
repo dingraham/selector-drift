@@ -86,10 +86,10 @@ const SOURCE_EXCLUDE = [
 ];
 
 const CONFIG_FILES = [
-  "selector-check.config.mjs",
-  "selector-check.config.js",
-  "selector-check.config.cjs",
-  "selector-check.config.json",
+  "selector-drift.config.mjs",
+  "selector-drift.config.js",
+  "selector-drift.config.cjs",
+  "selector-drift.config.json",
 ];
 
 const KNOWN_KEYS = new Set([
@@ -266,11 +266,11 @@ export async function loadConfig(
       fileConfig = await readConfigFile(found);
     } else if (
       pkg &&
-      typeof pkg["selector-check"] === "object" &&
-      pkg["selector-check"]
+      typeof pkg["selector-drift"] === "object" &&
+      pkg["selector-drift"]
     ) {
       configFile = path.join(cwd, "package.json");
-      fileConfig = pkg["selector-check"] as Config;
+      fileConfig = pkg["selector-drift"] as Config;
     }
   }
 

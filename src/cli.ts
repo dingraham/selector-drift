@@ -3,14 +3,14 @@ import { TimeBudgetError, VERSION, check } from "./check.js";
 import { ConfigError } from "./config.js";
 import { formatReport } from "./report.js";
 
-const HELP = `selector-check ${VERSION}
+const HELP = `selector-drift ${VERSION}
 Checks that the selectors your UI tests use still exist in your frontend source.
 
 Usage
-  selector-check [options]
+  selector-drift [options]
 
 Options
-  -c, --config <file>   Config file (default: selector-check.config.{mjs,js,cjs,json})
+  -c, --config <file>   Config file (default: selector-drift.config.{mjs,js,cjs,json})
       --cwd <dir>       Project root (default: current directory)
       --strict          Only accept values written on a test attribute
       --unused <mode>   Test attributes no test selects: warn (default), error or off
@@ -90,12 +90,12 @@ export async function main(argv: string[]): Promise<number> {
   } catch (error) {
     if (error instanceof TimeBudgetError) {
       console.error(
-        `selector-check: skipped, time budget of ${error.budget}ms exceeded`,
+        `selector-drift: skipped, time budget of ${error.budget}ms exceeded`,
       );
       return 0;
     }
     if (error instanceof ConfigError) {
-      console.error(`selector-check: ${error.message}`);
+      console.error(`selector-drift: ${error.message}`);
       return 2;
     }
     throw error;

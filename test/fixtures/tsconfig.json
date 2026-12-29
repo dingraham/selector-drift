@@ -1,6 +1,6 @@
 {
   // Gives editors and `npm run typecheck` a project for the fixture files. The fixtures are
-  // only ever read by selector-check, never run, so the test frameworks are not installed;
+  // only ever read by selector-drift, never run, so the test frameworks are not installed;
   // globals.d.ts declares the few globals they use.
   "compilerOptions": {
     "target": "ES2023",

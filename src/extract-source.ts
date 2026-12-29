@@ -18,7 +18,7 @@ export interface SourceFacts {
   exact: [string, number][];
   /** [pattern, line] */
   patterns: [string, number][];
-  /** Attributes marked `selector-check-ignore`: rendered, but never reported as unused. */
+  /** Attributes marked `selector-drift-ignore`: rendered, but never reported as unused. */
   quiet: string[];
   /** Attribute patterns with too little static text to match on (e.g. `*-*`). */
   vacuous: string[];

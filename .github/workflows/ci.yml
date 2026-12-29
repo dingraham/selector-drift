@@ -23,4 +23,4 @@ jobs:
       # Fails if a warm run on a 1,800-file project takes longer than the budget
       - run: npm run bench
         env:
-          SELECTOR_CHECK_BENCH_BUDGET_MS: 1000
+          SELECTOR_DRIFT_BENCH_BUDGET_MS: 1000

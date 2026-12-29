@@ -1,6 +1,6 @@
 /**
  * Minimal stand-ins for the test-framework globals the fixtures use. Deliberately loose:
- * the fixtures exist to be read by selector-check, not to be run.
+ * the fixtures exist to be read by selector-drift, not to be run.
  */
 
 // Mocha (bundled with Cypress)

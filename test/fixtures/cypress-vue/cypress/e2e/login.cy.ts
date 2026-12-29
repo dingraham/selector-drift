@@ -16,7 +16,7 @@ describe("login", () => {
     cy.get('[data-test="login-form"]').findBySel("login-email").should("exist");
     // Asserting absence of something that can never exist is vacuous: also drift
     el("legacy-banner").should("not.exist");
-    // selector-check-ignore
+    // selector-drift-ignore
     el("feature-flagged-thing").should("not.exist");
   });
 });

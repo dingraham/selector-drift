@@ -71,7 +71,7 @@ export interface Parsed {
   hasIgnores: boolean;
 }
 
-export const IGNORE_MARKER = "selector-check-ignore";
+export const IGNORE_MARKER = "selector-drift-ignore";
 
 const ITERATORS = new Set([
   "forEach",
@@ -230,7 +230,7 @@ function position(parsed: Parsed, offset: number): { l: number; c: number } {
   return { l: low + 1, c: offset - starts[low]! + 1 };
 }
 
-/** True when the node's line, or the line above it, carries a `selector-check-ignore` comment. */
+/** True when the node's line, or the line above it, carries a `selector-drift-ignore` comment. */
 function isIgnored(parsed: Parsed, node: Node): boolean {
   if (!parsed.hasIgnores) return false;
   const line = position(parsed, node.start).l;

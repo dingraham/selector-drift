@@ -9,7 +9,7 @@ const sourceCount = Number(process.argv[2] ?? 1500);
 const testCount = Number(process.argv[3] ?? 300);
 const perFile = 30;
 
-const cwd = mkdtempSync(path.join(os.tmpdir(), "selector-check-bench-"));
+const cwd = mkdtempSync(path.join(os.tmpdir(), "selector-drift-bench-"));
 const write = (rel, content) => {
   const file = path.join(cwd, rel);
   mkdirSync(path.dirname(file), { recursive: true });
@@ -81,7 +81,7 @@ const changed = await time("warm, 2 files changed", {});
 rmSync(cwd, { recursive: true, force: true });
 
 // Budgets: the pre-commit path has to stay comfortably interactive
-const budget = Number(process.env.SELECTOR_CHECK_BENCH_BUDGET_MS ?? 500);
+const budget = Number(process.env.SELECTOR_DRIFT_BENCH_BUDGET_MS ?? 500);
 if (Math.max(warm, changed) > budget) {
   console.error(`\nWarm run exceeded the ${budget}ms budget`);
   process.exit(1);

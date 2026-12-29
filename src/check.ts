@@ -97,7 +97,7 @@ export interface CheckResult {
 /** Thrown when `maxTime` runs out. The CLI treats this as "skipped", not as a failure. */
 export class TimeBudgetError extends Error {
   constructor(readonly budget: number) {
-    super(`selector-check exceeded its time budget of ${budget}ms`);
+    super(`selector-drift exceeded its time budget of ${budget}ms`);
   }
 }
 
@@ -386,7 +386,7 @@ function findFiles(config: ResolvedConfig) {
   }
   const hint = config.configFile
     ? `Check the globs in ${config.configFile}.`
-    : "Add a selector-check.config.mjs to say where they live.";
+    : "Add a selector-drift.config.mjs to say where they live.";
   if (!testEntries.length) {
     throw new ConfigError(
       `No test files found (looked for ${config.tests.join(", ")}). ${hint}`,

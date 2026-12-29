@@ -56,7 +56,7 @@ export function formatReport(
         "  Renamed or removed the attribute? Update the test. Rendered in a way the check",
       ),
       dim(
-        '  cannot see? Add it to "extraPatterns", or put // selector-check-ignore above the line.',
+        '  cannot see? Add it to "extraPatterns", or put // selector-drift-ignore above the line.',
       ),
       "",
     );
@@ -100,7 +100,7 @@ export function formatReport(
     }
     lines.push(
       dim(
-        "  Remove the attribute, or keep it with a selector-check-ignore comment on its line.",
+        "  Remove the attribute, or keep it with a selector-drift-ignore comment on its line.",
       ),
       "",
     );

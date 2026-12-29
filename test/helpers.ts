@@ -5,7 +5,7 @@ import { check, type CheckOptions } from "../src/index.js";
 
 /** Writes a throwaway project to a temp directory and returns its path. */
 export function project(files: Record<string, string>): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "selector-check-test-"));
+  const dir = mkdtempSync(path.join(os.tmpdir(), "selector-drift-test-"));
   write(dir, {
     "package.json": '{"devDependencies":{"cypress":"*","vue":"*"}}',
     ...files,

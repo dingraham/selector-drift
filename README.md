@@ -1,4 +1,4 @@
-# selector-check
+# selector-drift
 
 Find the selectors your UI tests use that your frontend no longer renders, before the tests run.
 
@@ -20,7 +20,7 @@ Done in 84ms (1,240 cached, 2 analysed)
 ```
 
 Someone renames `data-test="login-submit-btn"` in a component. Nothing fails until the end-to-end
-suite runs, often hours later and on someone else's branch. `selector-check` reads your tests and
+suite runs, often hours later and on someone else's branch. `selector-drift` reads your tests and
 your source, without running either, and fails the commit that caused the drift.
 
 It is built to sit in a pre-commit hook: a warm run on a project with 1,500 components and 300
@@ -41,13 +41,13 @@ Requires Node.js 22 or later.
 ### 1. Install it in your frontend project
 
 ```sh
-npm install --save-dev selector-check
+npm install --save-dev selector-drift
 ```
 
 ### 2. Run it once by hand
 
 ```sh
-npx selector-check --verbose
+npx selector-drift --verbose
 ```
 
 Most projects need no configuration. Your test framework and frontend are detected from
@@ -74,14 +74,14 @@ The first run usually leaves three kinds of result to settle:
 - **A helper it could not detect.** The summary shows fewer selector uses than you expect. List the
   helper under `helpers`.
 - **A selector the check cannot see being rendered**, for example by a third-party component.
-  Add it to `extraPatterns`, or put `// selector-check-ignore` above the line.
+  Add it to `extraPatterns`, or put `// selector-drift-ignore` above the line.
 
 ### 3. Add a script
 
 ```json
 {
   "scripts": {
-    "check:selectors": "selector-check"
+    "check:selectors": "selector-drift"
   }
 }
 ```
@@ -94,7 +94,7 @@ Most teams want both of these: the hook for fast feedback, CI as the gate.
 
 ```sh
 # .husky/pre-commit
-npx selector-check --max-time 2000
+npx selector-drift --max-time 2000
 ```
 
 `--max-time` makes the hook give up and exit 0 if the check is ever slower than the budget, so it
@@ -105,7 +105,7 @@ can never hold up a commit.
 ```json
 {
   "lint-staged": {
-    "{src,cypress,e2e,tests}/**/*": "selector-check --max-time 2000"
+    "{src,cypress,e2e,tests}/**/*": "selector-drift --max-time 2000"
   }
 }
 ```
@@ -129,7 +129,7 @@ It is an ordinary command with ordinary exit codes, so it chains like any other 
 ```json
 {
   "scripts": {
-    "lint": "eslint . && knip && selector-check"
+    "lint": "eslint . && knip && selector-drift"
   }
 }
 ```
@@ -251,7 +251,7 @@ if a card renders `*-card`, the selector `revenue-card` uses both `*-card` and `
 To keep an attribute that tests don't select, mark it where it is written:
 
 ```html
-<!-- selector-check-ignore: read by the analytics script -->
+<!-- selector-drift-ignore: read by the analytics script -->
 <button data-test="checkout-cta">Buy</button>
 ```
 
@@ -260,7 +260,7 @@ The `ignore` option applies here too, so `ignore: ["analytics-*"]` covers a whol
 ## Options
 
 ```
--c, --config <file>   Config file (default: selector-check.config.{mjs,js,cjs,json})
+-c, --config <file>   Config file (default: selector-drift.config.{mjs,js,cjs,json})
     --cwd <dir>       Project root (default: current directory)
     --strict          Only accept values written on a test attribute
     --unused <mode>   Test attributes no test selects: warn (default), error or off
@@ -278,11 +278,11 @@ statistics) for tools that post review comments or build their own report.
 
 ## Configuration
 
-Create `selector-check.config.mjs` in your project root, or add a `"selector-check"` key to
+Create `selector-drift.config.mjs` in your project root, or add a `"selector-drift"` key to
 `package.json`. Every option is optional.
 
 ```js
-import { defineConfig } from "selector-check";
+import { defineConfig } from "selector-drift";
 
 export default defineConfig({
   // Attributes your tests select on
@@ -319,7 +319,7 @@ export default defineConfig({
 To skip a single line, put a comment on it or on the line above:
 
 ```ts
-// selector-check-ignore: only rendered behind a feature flag
+// selector-drift-ignore: only rendered behind a feature flag
 el("beta-banner").should("not.exist");
 ```
 
@@ -363,7 +363,7 @@ counted as skipped.
 ## Use it from code
 
 ```js
-import { check } from "selector-check";
+import { check } from "selector-drift";
 
 const result = await check({ cwd: process.cwd() });
 if (!result.ok) {
@@ -418,7 +418,7 @@ To try a local build against a real project:
 
 ```sh
 npm run build
-node bin/selector-check.js --cwd /path/to/project --verbose
+node bin/selector-drift.js --cwd /path/to/project --verbose
 ```
 
 ## License

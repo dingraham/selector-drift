@@ -1,11 +1,20 @@
 {
-  "name": "selector-check",
+  "name": "selector-drift",
   "version": "0.1.0",
   "description": "Statically checks that the selectors your UI tests use still exist in your frontend source. Fast enough for pre-commit.",
   "license": "MIT",
+  "author": "David Ingraham",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dingraham/selector-check.git"
+  },
+  "homepage": "https://github.com/dingraham/selector-check#readme",
+  "bugs": {
+    "url": "https://github.com/dingraham/selector-check/issues"
+  },
   "type": "module",
   "bin": {
-    "selector-check": "bin/selector-check.js"
+    "selector-drift": "bin/selector-drift.js"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -37,6 +46,11 @@
     "cypress",
     "playwright",
     "selenium",
+    "webdriverio",
+    "vue",
+    "react",
+    "angular",
+    "test-automation",
     "e2e",
     "pre-commit",
     "lint"
