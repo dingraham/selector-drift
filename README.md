@@ -63,7 +63,7 @@ It works the same for an id, a class, a `name` attribute or the label on a butto
 - **Get started**: [Quick start](#quick-start) for [Playwright](#playwright),
   [Cypress](#cypress) and [other stacks](#any-other-stack) ·
   [Pre-commit and CI](#run-it-on-every-commit) · [Reading the report](#reading-the-report)
-- **What it checks**: [Supported frameworks](#what-is-supported) ·
+- **What it checks**: [Supported frameworks](#what-is-supported) · [Monorepos](#monorepos) ·
   [What it finds](#what-it-finds) · [Selector kinds](#selector-kinds) ·
   [Unused attributes](#unused-attributes)
 - **Reference**: [Command line](#command-line) · [Configuration](#configuration) ·
@@ -231,7 +231,7 @@ Done in 31ms (9 cached, 2 analysed)
 | `⚠ … none could be checked`                  | Every use was skipped or ignored, so the run passed without verifying anything                                                                        |
 | `selector uses`                              | Places in your tests where a selector is used                                                                                                         |
 | `selectors`                                  | The different selectors those places ask for, each counted once. `matched`, `missing` and `warning` add up to it                                      |
-| `(playwright)`, `(react)`                    | What was [detected](#what-is-supported). `custom` when you set [`tests`](#tests) or [`source`](#source)                                               |
+| `(playwright)`, `(react)`                    | What was [detected](#what-is-supported), [workspace packages](#monorepos) included. `custom` when you set [`tests`](#tests) or [`source`](#source)    |
 | `exact`, `pattern`, `loose`                  | [How each match was made](#how-a-match-is-decided)                                                                                                    |
 | `uses skipped`                               | Uses whose value only exists at runtime, so there was nothing to check. [`--verbose`](#cli-verbose) lists them                                        |
 | `ignored`                                    | Selectors left alone by [`ignore`](#ignore)                                                                                                           |
@@ -294,14 +294,47 @@ When `package.json` names none of these, or there is no `package.json` at all, t
 are searched instead. That covers a server-rendered app with a test suite in another language:
 
 - **Tests**: `cypress/`, `e2e/`, `tests/`, `test/`; for other languages also `spec/`, `features/`
-  and `src/test/`
-- **Source**: `src/`, and the template folders `templates/` (Django, Flask), `app/views/` (Rails),
-  `resources/views/` (Laravel), `Views/`, `Pages/` and `Components/` (ASP.NET, Blazor)
+  and `src/test/`. Python tests are found beside what they test: any `tests/` folder, and any
+  `tests.py`, `test_*.py` or `*_test.py`
+- **Source**: `src/`, and the template folders `templates/` (Django, Flask, Symfony), `app/views/`
+  (Rails), `resources/views/` (Laravel), `Views/`, `Pages/` and `Components/` (ASP.NET, Blazor).
+  A `templates/` folder counts wherever it is, so each Django app and Flask blueprint has its own
+- **Form classes**: every `.py` file, and `.php` under `src/`, for
+  [the forms they declare](#forms-written-out-whole)
 
 Templates are read whatever they are written in: HTML, ERB, HAML, Slim, Jinja, Twig, Blade, Razor,
 JSP, Handlebars, EJS and Pug.
 
+Installed code is left out: a Python virtual environment, `site-packages/`, and a `vendor/` or
+`target/` folder at the root.
+
 Files anywhere else are named with [`tests`](#tests) and [`source`](#source).
+
+### Monorepos
+
+Run the check in the package that holds the tests, from its folder or with
+[`--cwd`](#cli-cwd), or at the root of the workspace. Packages are read from `workspaces` in
+`package.json` or from `pnpm-workspace.yaml`; nothing has to be installed.
+
+| Run in                 | Source read                                                                          |
+| ---------------------- | ------------------------------------------------------------------------------------ |
+| A package (`apps/web`) | Its own, plus every workspace package it depends on, and the ones those depend on    |
+| The workspace root     | Every package of the workspace. Tests are [detected](#test-frameworks) from the root |
+
+```sh
+npx selector-drift --cwd apps/web
+```
+
+A package is read whole, apart from its own tests. The summary counts them:
+`(react + 3 workspace packages)`. Setting [`source`](#source) turns this off, and is how to reach
+code no `package.json` ties to the app:
+
+```js
+export default defineConfig({
+  tests: ["e2e/**/*.ts"],
+  source: ["../web/src/**/*.{ts,tsx}", "../../packages/ui/**/*.tsx"],
+});
+```
 
 [↑ Back to contents](#contents)
 
@@ -325,6 +358,11 @@ listed in full above. Elsewhere: `wrapper.find('.menu')` and
 `expect(wrapper.classes()).toContain('open')` in Vue Test Utils, `By.css('.menu')` and
 `nativeElement.querySelector('#save')` in Angular specs, `click('[data-test-save]')` and
 `assert.dom('.menu').hasClass('open')` in Ember, `element(by.id('save'))` in Detox.
+
+A value read off an element is checked too: `expect(el.className).toContain('open')`,
+`expect(el.getAttribute('name')).toBe('email')`. A syntax tree or an XML node has a `className` and
+a `getAttribute()` of its own, so these two are only read in a test that works with a page: one
+that imports a DOM or browser testing library, or uses `document`, `render()` or `querySelector()`.
 
 > There are many ways to write tests. If yours uses a pattern that isn't picked up,
 > [open an issue](https://github.com/dingraham/selector-drift/issues) or
@@ -368,18 +406,19 @@ the way, such as lower-casing it, goes under [`transforms`](#transforms).
 
 Attributes are read wherever a framework lets you write them:
 
-| Written as         | Examples                                                                                             |
-| ------------------ | ---------------------------------------------------------------------------------------------------- |
-| Plain attributes   | `<button id="save" class="btn primary" name="save" data-test="save">`                                |
-| JSX                | `data-testid={id}`, `className={clsx('menu', { open })}`, `htmlFor="email"`                          |
-| Bound attributes   | `:data-test`, `:class="{ open }"`, `[attr.data-test]`, `[class.open]`, `class:open`                  |
-| Objects            | `createElement('div', { id: 'main' })`, `<input {...field} />`, `v-bind="attrs"`                     |
-| The DOM            | `el.id = 'main'`, `classList.add('open')`, `setAttribute('data-test', 'save')`                       |
-| Form libraries     | `register('email')`, `formControlName="email"`                                                       |
-| Template shorthand | `form#login.card` in Pug, HAML and Slim                                                              |
-| Server-side forms  | `f.text_field :email`, `{{ form.email }}`, `asp-for="Email"`: see [below](#server-side-form-helpers) |
-| Interpolation      | `id="row-{{ id }}"`, `id="row-{id}"`, ``:id="`row-${id}`"``: each checked as `row-*`                 |
-| Shared test ids    | `data-testid={TEST_IDS.save}` and `{...testId('save')}`, with either one imported from another file  |
+| Written as         | Examples                                                                                                |
+| ------------------ | ------------------------------------------------------------------------------------------------------- |
+| Plain attributes   | `<button id="save" class="btn primary" name="save" data-test="save">`                                   |
+| JSX                | `data-testid={id}`, `className={clsx('menu', { open })}`, `htmlFor="email"`                             |
+| Bound attributes   | `:data-test`, `:class="{ open }"`, `[attr.data-test]`, `[class.open]`, `class:open`                     |
+| Objects            | `createElement('div', { id: 'main' })`, `<input {...field} />`, `v-bind="attrs"`                        |
+| The DOM            | `el.id = 'main'`, `classList.add('open')`, `setAttribute('data-test', 'save')`                          |
+| Form libraries     | `register('email')`, `formControlName="email"`                                                          |
+| Template shorthand | `form#login.card` in Pug, HAML and Slim                                                                 |
+| Server-side forms  | `f.text_field :email`, `{{ form.email }}`, `asp-for="Email"`: see [below](#server-side-form-helpers)    |
+| Form classes       | `email = forms.EmailField()`, `->add('email', EmailType::class)`: see [below](#forms-written-out-whole) |
+| Interpolation      | `id="row-{{ id }}"`, `id="row-{id}"`, ``:id="`row-${id}`"``: each checked as `row-*`                    |
+| Shared test ids    | `data-testid={TEST_IDS.save}` and `{...testId('save')}`, with either one imported from another file     |
 
 Markup inside a comment is not read.
 
@@ -618,7 +657,7 @@ doesn't know is a configuration error ([exit code 2](#exit-codes)), so a typo ne
 | ----------------------------------------- | ------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | <a id="attributes"></a>`attributes`       | `string[]`                      | The [built-in five](#test-attributes), plus any detected       | The test attributes your tests select on. Setting it replaces the whole list, so name every attribute you use. `"data-test-*"` adds [attributes named after the element](#test-attributes) |
 | <a id="tests"></a>`tests`                 | Globs                           | [Detected](#test-frameworks)                                   | Where your test files are. Setting it replaces detection, `testDir` and `specPattern` included                                                                                             |
-| <a id="source"></a>`source`               | Globs                           | [Detected](#frontends)                                         | Where your frontend source is. Stylesheets and translation files beside it are found on their own                                                                                          |
+| <a id="source"></a>`source`               | Globs                           | [Detected](#frontends)                                         | Where your frontend source is. Setting it replaces detection, [workspace packages](#monorepos) included. Stylesheets and translation files beside it are found on their own                |
 | <a id="exclude"></a>`exclude`             | Globs                           | None                                                           | Files to leave out of both                                                                                                                                                                 |
 | <a id="helpers"></a>`helpers`             | Names, or `{ name, arg }`       | None                                                           | Helper functions that [can't be detected](#your-own-helpers). `arg` is the position of the value, counted from 0, when it isn't first                                                      |
 | <a id="transforms"></a>`transforms`       | Functions, by name              | None                                                           | Functions your tests pass a value through before selecting. The check applies the same function. Needs a `.mjs`, `.js` or `.cjs` config file                                               |
@@ -720,10 +759,36 @@ worked out from the helper:
 What a Rails or a Symfony form is a form of isn't known here, so that part is a wildcard:
 `#user_email` and `#account_email` both pass on `f.text_field :email`.
 
-A form written out whole, such as `{{ form.as_p }}` or `{{ form|crispy }}`, names no field. Ids
-that start the way Django starts them (`#id_email`) are a loose match there; names can't be known
-at all, so list them under [`extraPatterns`](#extrapatterns) or set `name: "warn"` under
-[`selectors`](#selectors).
+### Forms written out whole
+
+`{{ form.as_p }}`, `{% crispy form %}` and `{{ form(form) }}` name no field in the template. The
+fields are read from where the form is declared:
+
+| Declared as                      | Written as                             | Renders                                     |
+| -------------------------------- | -------------------------------------- | ------------------------------------------- |
+| Django form                      | `email = forms.EmailField()`           | `id="id_email"`, `name="email"`             |
+| Django model form, view or admin | `fields = ["title", "body"]`           | `id="id_title"`, `name="title"`             |
+| Django model                     | `title = models.CharField()`           | The same, for `fields = "__all__"`          |
+| django-filter                    | `price = django_filters.RangeFilter()` | `id="id_price_0"`, `name="price_min"`       |
+| Flask (WTForms)                  | `email = StringField()`                | `id="email"`, `name="email"`                |
+| Symfony form type                | `->add('email', EmailType::class)`     | `id="signup_email"`, `name="signup[email]"` |
+
+Also read from the same files:
+
+- **What a widget puts on its element**: `attrs={"class": "wide", "id": "email"}`, and
+  `'attr' => ['class' => 'wide']` in Symfony.
+- **A crispy-forms helper**: `form_id`, `form_class`, `css_class`, `css_id` and
+  `Submit("save", "Save")`.
+- **A field added when the form is made**: `self.fields["captcha"] = ...`.
+- **A prefix or a formset**: `form-0-email` and `billing-email` pass on `email`.
+- **One element per choice**: `#id_plan_0` passes on a field given radio buttons or checkboxes.
+- **The forms Django and django-allauth bring**: sign in, sign up, password change and password
+  reset, when the project uses them. The admin's sign-in form is one of these.
+
+A model's fields are all taken to be rendered, whichever of them a form leaves out. A form that
+comes from any other package is not known: its ids are a loose match where they start the way
+Django starts them (`#id_email`), and its names are reported. List those under
+[`extraPatterns`](#extrapatterns).
 
 [↑ Back to contents](#contents)
 
@@ -755,6 +820,7 @@ test file that could not be read has a `file`, `line` and `message`.
 | Symptom                                        | Fix                                                                                                    |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | No test files or source files found            | Set [`tests`](#tests) and [`source`](#source) to where yours are                                       |
+| Components from another package are reported   | The app's `package.json` doesn't list that package. Add it there, or set [`source`](#source)           |
 | Playwright tests are not found                 | Your `testDir` is computed or outside the project. Set [`tests`](#tests)                               |
 | Every `getByTestId()` value is reported        | Your test id attribute was not picked up. List it under [`attributes`](#attributes)                    |
 | Fewer selectors found than you expect          | A helper was not detected. List it under [`helpers`](#helpers)                                         |
@@ -792,8 +858,9 @@ The check is static and tuned to never fail on a selector that exists, so it can
 - **Text is matched as written.** Text built from pieces, or formatted at runtime, is a warning.
 - **Tests in other languages are read as text**, so helpers and constants there are
   [not followed](#tests-in-java-kotlin-python-c-and-ruby).
-- **A server-side form written out whole names no field.** With `{{ form.as_p }}` the
-  [names of its fields](#server-side-form-helpers) can't be known.
+- **A form from another package, written out whole, names no field.** Fields are
+  [read from your own form classes](#forms-written-out-whole), and from Django's and allauth's
+  sign-in forms. Any other package's are not known.
 - **The unused list is advisory** when selectors were skipped.
 
 [↑ Back to contents](#contents)

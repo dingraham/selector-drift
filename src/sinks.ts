@@ -132,7 +132,47 @@ export interface FileFlags {
   ember?: boolean;
   /** It imports `@vue/test-utils`. */
   vue?: boolean;
+  /** It works with a page or a DOM: see `TOUCHES_A_PAGE`. */
+  dom?: boolean;
 }
+
+/**
+ * What tells a test that works with a page from one that doesn't: a library that renders or
+ * drives one, or the DOM itself. `className` and `getAttribute()` are names a syntax tree, an
+ * XML document or a token has too, so a value read off them is only an element's in such a
+ * file.
+ */
+export const TOUCHES_A_PAGE = new RegExp(
+  [
+    // Imported or required
+    `["'](?:${[
+      "@testing-library/",
+      "@vue/test-utils",
+      "@ember/test-helpers",
+      "@angular/",
+      "@playwright/",
+      "@wdio/",
+      "@vitest/browser",
+      "vitest-browser-",
+      "vitest/browser",
+      "@solidjs/testing-library",
+      "@noma\\.to/qwik-testing-library",
+      "@open-wc/",
+      "@web/test-runner",
+      "@stencil/core/testing",
+      "@nuxt/test-utils",
+      "@storybook/",
+      "@cypress/",
+      "(?:playwright|puppeteer|cypress|webdriverio|selenium-webdriver|testcafe|nightwatch|detox|enzyme|jsdom|happy-dom|linkedom|jquery|cheerio|qunit-dom|chai-dom|react-dom|preact|svelte|solid-js|lit|lit-html|lit-element)(?:[/\"']|-core)",
+    ].join("|")})`,
+    // Globals of a browser, and of the runners that hand one over
+    "\\b(?:document|window|cy|browser|page|screen|wrapper|fixture|container|shadowRoot)\\s*[.[]",
+    // The DOM, called on whatever holds it
+    "\\.(?:querySelector(?:All)?|getElementBy\\w+|getElementsBy\\w+|nativeElement|debugElement|innerHTML|outerHTML|classList)\\b",
+    "\\b(?:render|mount|shallowMount|renderComponent|createElement|setContent)\\s*\\(",
+    "\\bHTML\\w*Element\\b",
+  ].join("|"),
+);
 
 /** Methods that take a selector whatever they are called on. */
 const ANYWHERE = new Set([
@@ -402,7 +442,8 @@ const VALUE_MATCHER = /^(?:toContain|toBe|toEqual|toStrictEqual)$/;
  * Only when the matcher hangs straight off `expect()`: after `.not` it asserts an absence.
  * `classes()` and `attributes()` are ordinary names, a `course.classes()` being as likely as a
  * wrapper's, so those two only count in a file that imports Vue Test Utils or on something
- * called `wrapper`.
+ * called `wrapper`. `className` and `getAttribute()` are as ordinary, and only count in a file
+ * that works with a page.
  */
 function valueAssertion(
   name: string,
@@ -423,6 +464,10 @@ function valueAssertion(
   if (member?.type !== "MemberExpression" || member.computed) return [];
   const property: string = member.property.name;
   const first = args[0];
+  // Only the DOM has a `classList`. The other two are anything's, outside a test of a page
+  if ((property === "className" || property === "getAttribute") && !flags.dom) {
+    return [];
+  }
   if (!called) {
     return name === "toContain" &&
       (property === "classList" || property === "className")

@@ -6,6 +6,7 @@ import { globBase } from "./files.js";
 import { DEFAULT_LEVELS, type Level, type Levels } from "./kinds.js";
 import type { ConfiguredHelper } from "./link.js";
 import type { Transform } from "./sym.js";
+import { workspaceLinks } from "./workspace.js";
 
 export interface Config {
   /**
@@ -91,6 +92,8 @@ export interface ResolvedConfig {
   /** Every package the project depends on directly. */
   dependencies: string[];
   detected: { tests: string; source: string };
+  /** The project is the root of a workspace, and nothing says where its source is. */
+  workspaceRoot: boolean;
 }
 
 /** Identity helper that gives config files type checking and autocomplete. */
@@ -121,7 +124,17 @@ const SOURCE_EXCLUDE = [
   "**/*.d.ts",
   "**/__tests__/**",
   "**/__mocks__/**",
+  // Python that is not the app: what changed a table, and what sets a test up
+  "**/migrations/*.py",
+  "**/conftest.py",
 ];
+
+/**
+ * What a package of the same workspace may hold markup in, whichever framework it is for, and
+ * the folders of it that are its own tests.
+ */
+const WORKSPACE_SOURCE = `{vue,svelte,astro,html,hbs,gjs,gts,mdx,${SCRIPT.slice(1, -1)}}`;
+const WORKSPACE_TESTS = "{cypress,e2e,playwright,test,tests}";
 
 const CONFIG_FILES = [
   "selector-drift.config.mjs",
@@ -170,6 +183,13 @@ const beside = (globs: string[], extensions: string) =>
   [...new Set(globs.map(globBase))].map(
     (base) => `${base ? `${base}/` : ""}**/*.${extensions}`,
   );
+
+// The built-in globs that name a directory. Some of the fallback ones take in one kind of
+// file from anywhere in the project (every `.py`), and what lies beside those is the whole
+// project: its README, its lock files, its coverage report. None of that is the app's. Globs
+// of your own are taken as they are.
+const named = (globs: string[], own: boolean) =>
+  own ? globs : globs.filter((glob) => !glob.startsWith("**/"));
 
 interface Preset {
   name: string;
@@ -390,16 +410,24 @@ const FALLBACK_TESTS = [
   // Suites in other languages: pytest, JUnit, NUnit, RSpec, Cucumber
   ...inDirs(["e2e", "tests", "test", "spec", "features"], "{py,java,kt,cs,rb}"),
   "src/test/**/*.{java,kt,groovy,scala}",
+  // Python keeps its tests beside what they test: a Django app has a `tests.py` or a
+  // `tests/` of its own
+  "**/tests/**/*.py",
+  "**/{tests,test_*,*_test}.py",
 ];
 const FALLBACK_SOURCE = [
   `src/**/*.{vue,svelte,astro,html,htm,hbs,ejs,pug,jsp,${EXTENSIONS}}`,
-  // Pages rendered on the server: Django and Flask, Rails, Laravel, ASP.NET
-  "templates/**/*.{html,htm,jinja,jinja2,j2,twig}",
+  // Pages rendered on the server: Django and Flask, Rails, Laravel, ASP.NET. A Django app
+  // and a Flask blueprint each have a `templates/` of their own
+  "**/templates/**/*.{html,htm,jinja,jinja2,j2,twig}",
   "app/views/**/*.{erb,haml,slim,html}",
   "resources/views/**/*.{php,html,twig}",
   "Views/**/*.{cshtml,razor}",
   "Pages/**/*.{cshtml,razor}",
   "Components/**/*.razor",
+  // Where the fields of a form rendered whole are declared: Django and WTForms, Symfony
+  "**/*.py",
+  "src/**/*.php",
 ];
 
 /**
@@ -742,8 +770,15 @@ export async function loadConfig(
     }
   }
 
+  // Components kept in another package of the workspace are the app's source as well
+  const workspace = config.source
+    ? { isRoot: false, dirs: [] }
+    : workspaceLinks(cwd, pkg);
   const tests = config.tests ?? union(testPresets) ?? FALLBACK_TESTS;
-  const source = config.source ?? union(sourcePresets) ?? FALLBACK_SOURCE;
+  const source = config.source ?? [
+    ...(union(sourcePresets) ?? FALLBACK_SOURCE),
+    ...workspace.dirs.map((dir) => `${dir}/**/*.${WORKSPACE_SOURCE}`),
+  ];
 
   return {
     cwd,
@@ -752,7 +787,10 @@ export async function loadConfig(
     tests,
     source,
     exclude: config.exclude ?? [],
-    sourceExclude: SOURCE_EXCLUDE,
+    sourceExclude: [
+      ...SOURCE_EXCLUDE,
+      ...workspace.dirs.map((dir) => `${dir}/${WORKSPACE_TESTS}/**`),
+    ],
     // Globs of your own say exactly which files are tests
     testExclude: config.tests
       ? []
@@ -777,11 +815,11 @@ export async function loadConfig(
     strict: config.strict ?? false,
     unused,
     selectors,
-    styles: beside(source, STYLE_EXTENSIONS),
+    styles: beside(named(source, !!config.source), STYLE_EXTENSIONS),
     textFiles: [
-      ...beside(source, TEXT_EXTENSIONS),
+      ...beside(named(source, !!config.source), TEXT_EXTENSIONS),
       // Fixtures a test feeds to the app are where the text it then looks for comes from
-      ...beside(tests, "json"),
+      ...beside(named(tests, !!config.tests), "json"),
       ...LOCALE_DIRS.map(
         (dir) => `${dir}/**/*.{json,yml,yaml,js,ts,po,properties,arb,ftl}`,
       ),
@@ -789,7 +827,13 @@ export async function loadConfig(
     dependencies: [...dependencies],
     detected: {
       tests: config.tests ? "custom" : names(testPresets),
-      source: config.source ? "custom" : names(sourcePresets),
+      source: config.source
+        ? "custom"
+        : names(sourcePresets) +
+          (workspace.dirs.length
+            ? ` + ${workspace.dirs.length} workspace ${workspace.dirs.length === 1 ? "package" : "packages"}`
+            : ""),
     },
+    workspaceRoot: workspace.isRoot,
   };
 }

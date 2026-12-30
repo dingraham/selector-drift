@@ -930,14 +930,306 @@ function formHelpers(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Server-side form classes
+// ---------------------------------------------------------------------------
+
+/** Python: a class, and in brackets what it is a class of. */
+const PY_CLASS = /^([ \t]*)class[ \t]+\w+[ \t]*(?:\(([^)]*)\))?[ \t]*:/gm;
+/** Classes with fields that no form renders: an API's, a document store's. */
+const NOT_A_FORM = /Serializer|Schema\b|ObjectType|Document\b/;
+/** `email = forms.EmailField(`, `author = models.ForeignKey(`, `phones = FieldList(`. */
+const PY_FIELD =
+  /^[ \t]+([a-z_]\w*)[ \t]*(?::[^=\n]+)?=[ \t]*((?:\w+\.)*)([A-Z]\w*)\(/gm;
+const FIELD_CLASS = /^(?:\w+Field|ForeignKey|FieldList)$/;
+/** django-filter: `price = django_filters.NumberFilter()`, whose form is its filters. */
+const FILTER_CLASS = /^\w+Filter$/;
+/** The fields of a form made from a model: `fields = ["title", "body"]`, and in the admin. */
+const PY_FIELD_LIST =
+  /(?:^[ \t]+fields|["']fields["'])[ \t]*[=:][ \t]*(?=[[(])/gm;
+/**
+ * Which fields get their own widget or label: `widgets = {"body": Textarea}`. A set of filters
+ * lists its fields the same way, with the lookups of each: `fields = {"price": ["lt", "gt"]}`.
+ */
+const PY_FIELD_MAP =
+  /^[ \t]+(widgets|labels|help_texts|field_classes|fields)[ \t]*=[ \t]*(?=\{)/gm;
+const PY_KEY = /(['"])([a-z_]\w*)\1[ \t]*:/g;
+const PY_STRING = /(['"])([a-z_]\w*)\1/g;
+/** A field added when the form is made: `self.fields["captcha"] = ...`. */
+const PY_ADDED = /\bfields\[(['"])([a-z_]\w*)\1\][ \t]*=([^\n]*)/g;
+/** A widget that renders one element per choice or part, each with an id of its own. */
+const MANY_ELEMENTS =
+  /Radio|CheckboxSelectMultiple|MultiCheckbox|Split|MultiWidget|MultiValue|SelectDateWidget|FieldList|Range/;
+/** django-crispy-forms: what a form's helper and its layout put on the page. */
+const CRISPY_ATTRIBUTE =
+  /\b(css_class|css_id|form_class|form_id)[ \t]*=[ \t]*(?:"([^"\n]*)"|'([^'\n]*)')/g;
+/** Its buttons: `Submit("save", "Save")` renders `name="save"` and `id="submit-id-save"`. */
+const CRISPY_BUTTON = /\b(Submit|Button|Reset)\(\s*(['"])([a-z_][\w-]*)\2/g;
+/**
+ * Forms a project uses without declaring them: Django's own sign-in pages, its admin, and
+ * django-allauth. Told by what a project that uses them names.
+ */
+const KNOWN_FORMS: [RegExp, string[]][] = [
+  [
+    /\b(?:AuthenticationForm|LoginView)\b|django\.contrib\.auth\.urls|\badmin\.site\.urls\b/,
+    ["username", "password"],
+  ],
+  [/\b(?:Base)?UserCreationForm\b/, ["username", "password1", "password2"]],
+  [
+    /\bPasswordChange(?:Form|View)\b|django\.contrib\.auth\.urls/,
+    ["old_password", "new_password1", "new_password2"],
+  ],
+  [/\bPasswordReset(?:Form|View)\b|django\.contrib\.auth\.urls/, ["email"]],
+  [
+    /\b(?:SetPasswordForm|PasswordResetConfirmView)\b|django\.contrib\.auth\.urls/,
+    ["new_password1", "new_password2"],
+  ],
+  [
+    /\ballauth\b/,
+    [
+      "login",
+      "password",
+      "remember",
+      "email",
+      "username",
+      "password1",
+      "password2",
+      "oldpassword",
+      "code",
+    ],
+  ],
+];
+/** What a widget is told to put on its element: `attrs={"class": "wide", "id": "email"}`. */
+const PY_ATTRS = /\battrs[ \t]*(?:=|:|\.update\()[ \t]*(?=\{)/g;
+/** The same, one at a time: `widget.attrs["class"] = "wide"`. */
+const PY_ATTR_SET =
+  /\battrs\[(['"])(class|id)\1\][ \t]*\+?=[ \t]*(['"])([^'"\n]*)\3/g;
+/** Symfony: `'attr' => ['class' => 'wide']`, and `row_attr` and `label_attr` beside it. */
+const PHP_ATTRS = /(['"])(?:\w+_)?attr\1\s*=>\s*(?=\[)/g;
+const ATTR_ENTRY =
+  /(['"])(class|id)\1\s*(?::|=>)\s*(?:"([^"\n]*)"|'([^'\n]*)')/g;
+/** Symfony: a form type, or a form built where it is used. */
+const PHP_FORM =
+  /FormBuilderInterface|AbstractType|createFormBuilder|FormFactoryInterface|FormMapper/;
+const PHP_ADD = /->add\(\s*(['"])([A-Za-z_]\w*)\1([^\n]*)/g;
+/** A script of classes, as opposed to a page with PHP in it. */
+const isPhpClass = (text: string) =>
+  text.trimStart().startsWith("<?php") && !text.includes("?>");
+
+/**
+ * A form written out whole (`{{ form.as_p }}`, `{{ form(form) }}`) names no field where it is
+ * rendered: the fields are those of the class the form is made from. What each one renders:
+ *
+ *   Django    email = forms.EmailField()         id="id_email"         name="email"
+ *             fields = ["title"]  (a model's)    id="id_title"         name="title"
+ *             with a prefix, or in a formset     id="id_form-0-email"  name="form-0-email"
+ *             a radio for each choice            id="id_plan_0"        name="plan"
+ *   WTForms   email = StringField()              id="email"            name="email"
+ *   Symfony   ->add('email', EmailType::class)   id="signup_email"     name="signup[email]"
+ *
+ * A model's fields are all taken to be rendered: which of them `fields = "__all__"` leaves
+ * out is not looked into.
+ */
+function formClasses(
+  text: string,
+  options: KindOptions,
+  language: "python" | "php",
+  emit: KindEmit,
+) {
+  const plain = new Map(options.names).get("name");
+  const id = (value: string, offset: number) => {
+    if (options.ids) emit.add(ID + value, offset);
+  };
+  const name = (value: string, offset: number) => {
+    if (plain !== undefined) emit.add(plain + value, offset);
+  };
+  /** What stands between the bracket at `open` and the one that closes it. */
+  const bracketed = (open: number) => {
+    const end = closing(text, open);
+    return end === -1 ? "" : text.slice(open + 1, end - 1);
+  };
+  /** The same, with what stands in brackets of its own blanked out. */
+  const topLevel = (inside: string) => {
+    let out = "";
+    let depth = 0;
+    for (let i = 0; i < inside.length; i++) {
+      const ch = inside[i]!;
+      if (ch === '"' || ch === "'") {
+        const end = skipString(inside, i);
+        out += depth ? " ".repeat(end - i) : inside.slice(i, end);
+        i = end - 1;
+        continue;
+      }
+      if (ch === ")" || ch === "]" || ch === "}") depth--;
+      out += depth > 0 ? " " : ch;
+      if (ch === "(" || ch === "[" || ch === "{") depth++;
+    }
+    return out;
+  };
+  const attribute = (kind: string, value: string, offset: number) => {
+    if (kind === "id") {
+      if (value && !/\s/.test(value)) id(value, offset);
+    } else if (options.classes) {
+      classTokens(value, (token) => emit.add(CLASS + token, offset));
+    }
+  };
+  const attributesIn = (lists: RegExp) => {
+    for (const match of text.matchAll(lists)) {
+      const given = bracketed(match.index + match[0].length);
+      for (const entry of given.matchAll(ATTR_ENTRY)) {
+        attribute(entry[2]!, entry[3] ?? entry[4] ?? "", match.index);
+      }
+    }
+  };
+
+  if (language === "php") {
+    if (!PHP_FORM.test(text)) return;
+    if (text.includes("attr")) attributesIn(PHP_ATTRS);
+    for (const match of text.matchAll(PHP_ADD)) {
+      const field = match[2]!;
+      // What the form is a form of comes first: signup_email, signup[email]
+      id(`${WILD}_${field}`, match.index);
+      id(field, match.index);
+      if (/Collection|Choice|Entity|Repeated|Enum/.test(match[3]!)) {
+        id(`${WILD}_${field}_${WILD}`, match.index);
+      }
+      name(`${WILD}[${field}]${WILD}`, match.index);
+      name(field, match.index);
+    }
+    return;
+  }
+
+  const wtforms = /\b(?:wtforms|flask_wtf)\b/.test(text);
+  const django = !wtforms || /\bdjango\b/.test(text);
+  /** `made`: what the field is made with, which says whether it renders several elements. */
+  const field = (value: string, offset: number, made = "") => {
+    const many = MANY_ELEMENTS.test(made);
+    if (django) {
+      id(`id_${value}`, offset);
+      id(`id_${WILD}-${value}`, offset);
+      if (many) {
+        id(`id_${value}_${WILD}`, offset);
+        name(`${value}_${WILD}`, offset);
+      }
+    }
+    if (wtforms) {
+      id(value, offset);
+      id(`${WILD}-${value}`, offset);
+      if (many) {
+        id(`${value}-${WILD}`, offset);
+        name(`${value}-${WILD}`, offset);
+      }
+    }
+    name(value, offset);
+    name(`${WILD}-${value}`, offset);
+  };
+
+  // Where a class that renders no form starts and ends
+  const skipped: [number, number][] = [];
+  if (NOT_A_FORM.test(text)) {
+    for (const match of text.matchAll(PY_CLASS)) {
+      if (!NOT_A_FORM.test(match[2] ?? "")) continue;
+      // It ends where a line starts no deeper than the class did
+      const outside = new RegExp(`^[ \\t]{0,${match[1]!.length}}\\S`, "gm");
+      outside.lastIndex = match.index + match[0].length;
+      skipped.push([match.index, outside.exec(text)?.index ?? text.length]);
+    }
+  }
+  const inForm = (offset: number) =>
+    !skipped.some(([from, to]) => offset > from && offset < to);
+
+  if (text.includes("attrs")) {
+    attributesIn(PY_ATTRS);
+    for (const match of text.matchAll(PY_ATTR_SET)) {
+      attribute(match[2]!, match[4]!, match.index);
+    }
+  }
+
+  if (text.includes("css_") || text.includes("form_")) {
+    for (const match of text.matchAll(CRISPY_ATTRIBUTE)) {
+      attribute(
+        match[1]!.endsWith("id") ? "id" : "class",
+        match[2] ?? match[3] ?? "",
+        match.index,
+      );
+    }
+  }
+  if (text.includes("crispy_forms")) {
+    for (const match of text.matchAll(CRISPY_BUTTON)) {
+      name(match[3]!, match.index);
+      id(`${match[1]!.toLowerCase()}-id-${match[3]!}`, match.index);
+    }
+  }
+
+  const filters = text.includes("django_filters");
+  if (text.includes("Field(") || text.includes("ForeignKey(") || filters) {
+    for (const match of text.matchAll(PY_FIELD)) {
+      const made = match[3]!;
+      if (!FIELD_CLASS.test(made) && !(filters && FILTER_CLASS.test(made))) {
+        continue;
+      }
+      if (match[2] === "serializers.") continue;
+      if (!inForm(match.index)) continue;
+      // The widget is named in the call
+      const call = match.index + match[0].length - 1;
+      field(match[1]!, match.index, match[3]! + bracketed(call));
+    }
+  }
+  if (text.includes("fields")) {
+    // Which widget a model's field gets is said where the form is declared, if anywhere
+    for (const match of text.matchAll(PY_FIELD_LIST)) {
+      if (!inForm(match.index)) continue;
+      const list = bracketed(match.index + match[0].length);
+      for (const item of list.matchAll(PY_STRING)) field(item[2]!, match.index);
+    }
+    for (const match of text.matchAll(PY_ADDED)) {
+      if (inForm(match.index)) field(match[2]!, match.index, match[3]);
+    }
+  }
+  if (/\b(?:widgets|labels|help_texts|field_classes|fields)\b/.test(text)) {
+    for (const match of text.matchAll(PY_FIELD_MAP)) {
+      if (!inForm(match.index)) continue;
+      // Only its own keys are fields: `attrs={"rows": 4}` further in is a widget's
+      const map = topLevel(bracketed(match.index + match[0].length));
+      const keys = [...map.matchAll(PY_KEY)];
+      keys.forEach((key, index) => {
+        if (match[1] === "fields") {
+          // One element for each lookup: price, price__lt, price__gt
+          field(key[2]!, match.index);
+          field(`${key[2]!}__${WILD}`, match.index);
+          return;
+        }
+        // Up to the next key is what this one is given
+        const given = map.slice(key.index, keys[index + 1]?.index);
+        field(key[2]!, match.index, given);
+      });
+    }
+  }
+  if (/auth|admin/.test(text)) {
+    for (const [uses, fields] of KNOWN_FORMS) {
+      const at = uses.exec(text);
+      if (at) for (const known of fields) field(known, at.index);
+    }
+  }
+}
+
 export function extractKinds(
   text: string,
   options: KindOptions,
-  file: { style: boolean; markup: boolean; pug?: boolean },
+  file: {
+    style: boolean;
+    markup: boolean;
+    pug?: boolean;
+    forms?: "python" | "php";
+  },
   evaluate: Evaluate,
   emit: KindEmit,
 ) {
   if (file.style) return stylesheet(text, options, emit);
+  // Code that renders nothing itself: only the forms it declares are read
+  if (file.forms === "python" || (file.forms === "php" && isPhpClass(text))) {
+    return formClasses(text, options, file.forms, emit);
+  }
 
   const pug = (template: string, offset: number) => {
     for (const match of template.matchAll(PUG_TAG)) {

@@ -389,6 +389,450 @@ describe("ids, classes, names and text in other languages", () => {
     expect(await lines(true)).toEqual(["2 #id_email", "3 #gone-id"]);
   });
 
+  it("reads the fields of a django form written out whole from its class", async () => {
+    const files = {
+      "package.json": "{}",
+      "manage.py": "",
+      "accounts/forms.py": [
+        "from django import forms",
+        "from .models import Profile",
+        "",
+        "class SignupForm(forms.Form):",
+        "    email = forms.EmailField(label='Email')",
+        "    plan = forms.ChoiceField(",
+        "        choices=PLANS,",
+        "        widget=forms.RadioSelect,",
+        "    )",
+        "    role = forms.ChoiceField(choices=ROLES)",
+        "    # nickname = forms.CharField()",
+        "",
+        "    def __init__(self, *args, **kwargs):",
+        "        super().__init__(*args, **kwargs)",
+        "        self.fields['captcha'] = forms.CharField()",
+        "",
+        "class ProfileForm(forms.ModelForm):",
+        "    class Meta:",
+        "        model = Profile",
+        "        fields = ['bio', 'website']",
+        "        widgets = {",
+        "            'bio': forms.Textarea(attrs={'rows': 4}),",
+        "            'theme': forms.RadioSelect,",
+        "        }",
+      ].join("\n"),
+      "accounts/models.py": [
+        "from django.db import models",
+        "",
+        "class Profile(models.Model):",
+        "    bio = models.TextField()",
+        "    owner = models.ForeignKey(User, on_delete=models.CASCADE)",
+      ].join("\n"),
+      "accounts/admin.py": [
+        "class ProfileAdmin(admin.ModelAdmin):",
+        "    fieldsets = [(None, {'fields': [('first', 'last'), 'slug']})]",
+      ].join("\n"),
+      // An API's fields are no form's, and neither is what a migration once added
+      "accounts/serializers.py": [
+        "from rest_framework import serializers",
+        "",
+        "class ProfileSerializer(serializers.ModelSerializer):",
+        "    api_only = serializers.CharField()",
+        "    api_bare = CharField()",
+        "",
+        "    class Meta:",
+        "        fields = ['api_listed']",
+        "",
+        "class After(forms.Form):",
+        "    after = forms.CharField()",
+      ].join("\n"),
+      "accounts/migrations/0001_initial.py":
+        "class Migration:\n    dropped = models.CharField()",
+      "accounts/urls.py": "urlpatterns = [path('x/', view, name='url_name')]",
+      "accounts/templates/accounts/signup.html":
+        "<form method='post'>{% csrf_token %}{{ form.as_p }}</form>",
+      "accounts/tests/test_signup.py": [
+        "from selenium.webdriver.common.by import By",
+        'driver.find_element(By.NAME, "email")',
+        'driver.find_element(By.ID, "id_email")',
+        'driver.find_element(By.ID, "id_plan_0")',
+        'driver.find_element(By.ID, "id_role")',
+        'driver.find_element(By.NAME, "captcha")',
+        'driver.find_element(By.NAME, "bio")',
+        'driver.find_element(By.ID, "id_website")',
+        'driver.find_element(By.ID, "id_theme_1")',
+        'driver.find_element(By.NAME, "owner")',
+        'driver.find_element(By.NAME, "last")',
+        'driver.find_element(By.ID, "id_slug")',
+        'driver.find_element(By.NAME, "form-0-email")',
+        'driver.find_element(By.ID, "id_form-0-email")',
+        'driver.find_element(By.NAME, "after")',
+        'driver.find_element(By.NAME, "nickname")',
+        'driver.find_element(By.NAME, "api_only")',
+        'driver.find_element(By.NAME, "api_bare")',
+        'driver.find_element(By.NAME, "api_listed")',
+        'driver.find_element(By.NAME, "dropped")',
+        'driver.find_element(By.NAME, "url_name")',
+        'driver.find_element(By.NAME, "gone")',
+        'driver.find_element(By.ID, "id_role_0")',
+        'driver.find_element(By.ID, "id_gone")',
+        'driver.find_element(By.ID, "id_bio_0")',
+        'driver.find_element(By.ID, "id_rows")',
+      ].join("\n"),
+    };
+    const lines = async (strict: boolean) =>
+      (await check({ cache: false, strict, cwd: project(files) })).missing.map(
+        (f) => `${f.line} ${f.selector}`,
+      );
+    const names = [
+      '16 [name="nickname"]',
+      '17 [name="api_only"]',
+      '18 [name="api_bare"]',
+      '19 [name="api_listed"]',
+      '20 [name="dropped"]',
+      '21 [name="url_name"]',
+      '22 [name="gone"]',
+    ];
+    expect(await lines(true)).toEqual([
+      ...names,
+      "23 #id_role_0",
+      "24 #id_gone",
+      "25 #id_bio_0",
+      "26 #id_rows",
+    ]);
+    // Without --strict a string anywhere in source is a match, and so is the id of a field
+    // of the form in the template, which may be one that is declared elsewhere
+    expect(await lines(false)).toEqual([
+      '16 [name="nickname"]',
+      '17 [name="api_only"]',
+      '18 [name="api_bare"]',
+      '20 [name="dropped"]',
+      '22 [name="gone"]',
+    ]);
+  });
+
+  it("reads what django-filter and crispy forms put on a form", async () => {
+    const result = await check({
+      cache: false,
+      strict: true,
+      cwd: project({
+        "package.json": "{}",
+        "shop/filters.py": [
+          "import django_filters",
+          "",
+          "class ProductFilter(django_filters.FilterSet):",
+          '    name = django_filters.CharFilter(lookup_expr="icontains")',
+          "    price = django_filters.RangeFilter()",
+          "",
+          "    class Meta:",
+          "        model = Product",
+          '        fields = {"category": ["exact"], "stock": ["lt", "gt"]}',
+        ].join("\n"),
+        "shop/forms.py": [
+          "from crispy_forms.helper import FormHelper",
+          "from crispy_forms.layout import Submit",
+          "",
+          "class CheckoutForm(forms.Form):",
+          "    def __init__(self, *args, **kwargs):",
+          "        super().__init__(*args, **kwargs)",
+          "        self.helper = FormHelper()",
+          '        self.helper.form_id = "checkout-form"',
+          '        self.helper.form_class = "checkout wide"',
+          '        self.helper.add_input(Submit("pay", "Pay now", css_class="btn-pay"))',
+        ].join("\n"),
+        "shop/templates/shop/list.html":
+          "<form>{{ filter.form.as_p }}</form>{% crispy form %}",
+        "tests/test_shop.py": [
+          "from selenium.webdriver.common.by import By",
+          'driver.find_element(By.NAME, "name")',
+          'driver.find_element(By.NAME, "price_min")',
+          'driver.find_element(By.ID, "id_price_0")',
+          'driver.find_element(By.NAME, "category")',
+          'driver.find_element(By.NAME, "stock__lt")',
+          'driver.find_element(By.ID, "id_stock__gt")',
+          'driver.find_element(By.CSS_SELECTOR, "#checkout-form.checkout.wide")',
+          'driver.find_element(By.NAME, "pay")',
+          'driver.find_element(By.CSS_SELECTOR, "#submit-id-pay.btn-pay")',
+          'driver.find_element(By.NAME, "exact")',
+          'driver.find_element(By.NAME, "gone__lt")',
+          'driver.find_element(By.ID, "submit-id-gone")',
+        ].join("\n"),
+      }),
+    });
+    expect(result.missing.map((f) => `${f.line} ${f.selector}`)).toEqual([
+      '11 [name="exact"]',
+      '12 [name="gone__lt"]',
+      "13 #submit-id-gone",
+    ]);
+  });
+
+  it("reads what a widget is told to put on its element", async () => {
+    const result = await check({
+      cache: false,
+      strict: true,
+      cwd: project({
+        "package.json": '{"devDependencies":{"@playwright/test":"*"}}',
+        "shop/forms.py": [
+          "class OrderForm(forms.Form):",
+          "    email = forms.EmailField(",
+          "        widget=forms.EmailInput(",
+          '            attrs={"class": "form-control wide", "id": "order-email", "data-testid": "order-email"}',
+          "        )",
+          "    )",
+          "",
+          "    def __init__(self, *args, **kwargs):",
+          '        self.fields["email"].widget.attrs["class"] += " is-required"',
+          '        self.fields["email"].widget.attrs.update({"class": "updated"})',
+          '        payload = {"id": "not-an-attribute", "class": "nor-this"}',
+        ].join("\n"),
+        "shop/templates/shop/order.html": "<form>{{ form.as_p }}</form>",
+        "src/Form/OrderType.php": [
+          "<?php",
+          "class OrderType extends AbstractType {",
+          "    public function buildForm(FormBuilderInterface $builder, array $options): void {",
+          "        $builder->add('note', TextType::class, [",
+          "            'attr' => ['class' => 'note-input', 'id' => 'order-note', 'data-testid' => 'order-note'],",
+          "            'row_attr' => ['class' => 'note-row'],",
+          "        ]);",
+          "        $other = ['class' => 'not-an-attribute'];",
+          "    }",
+          "}",
+        ].join("\n"),
+        "tests/order.spec.ts": [
+          "await page.locator('.form-control.wide#order-email').fill('a@b.c')",
+          "await page.getByTestId('order-email').fill('a@b.c')",
+          "await page.locator('.is-required.updated').click()",
+          "await page.locator('.note-row .note-input#order-note').fill('x')",
+          "await page.getByTestId('order-note').fill('x')",
+          "await page.locator('#not-an-attribute').click()",
+          "await page.locator('.nor-this').click()",
+          "await page.locator('.not-an-attribute').click()",
+        ].join("\n"),
+      }),
+    });
+    expect(result.missing.map((f) => `${f.line} ${f.selector}`)).toEqual([
+      "6 #not-an-attribute",
+      "7 .nor-this",
+      "8 .not-an-attribute",
+    ]);
+  });
+
+  it("knows the forms django and allauth bring with them", async () => {
+    const lines = async (urls: string) =>
+      (
+        await check({
+          cache: false,
+          strict: true,
+          cwd: project({
+            "package.json": "{}",
+            "site/urls.py": urls,
+            "templates/registration/login.html": "<form>{{ form.as_p }}</form>",
+            "tests/test_login.py": [
+              "from selenium.webdriver.common.by import By",
+              'driver.find_element(By.NAME, "username")',
+              'driver.find_element(By.ID, "id_password")',
+              'driver.find_element(By.NAME, "old_password")',
+              'driver.find_element(By.ID, "id_new_password1")',
+              'driver.find_element(By.NAME, "login")',
+              'driver.find_element(By.NAME, "gone")',
+            ].join("\n"),
+          }),
+        })
+      ).missing.map((f) => `${f.line} ${f.selector}`);
+    expect(
+      await lines("path('accounts/', include('django.contrib.auth.urls'))"),
+    ).toEqual(['6 [name="login"]', '7 [name="gone"]']);
+    expect(
+      await lines("path('login/', auth_views.LoginView.as_view())"),
+    ).toEqual([
+      '4 [name="old_password"]',
+      "5 #id_new_password1",
+      '6 [name="login"]',
+      '7 [name="gone"]',
+    ]);
+    expect(await lines("path('accounts/', include('allauth.urls'))")).toEqual([
+      '4 [name="old_password"]',
+      "5 #id_new_password1",
+      '7 [name="gone"]',
+    ]);
+  });
+
+  it("reads the fields of a wtforms form from its class", async () => {
+    const result = await check({
+      cache: false,
+      strict: true,
+      cwd: project({
+        "package.json": "{}",
+        "app/auth/forms.py": [
+          "from flask_wtf import FlaskForm",
+          "from wtforms import FieldList, RadioField, StringField",
+          "",
+          "class LoginForm(FlaskForm):",
+          "    email = StringField('Email', validators=[DataRequired()])",
+          "    plan = RadioField('Plan', choices=PLANS)",
+          "    phones = FieldList(StringField('Phone'), min_entries=1)",
+        ].join("\n"),
+        "app/auth/templates/auth/login.html": "{{ render_form(form) }}",
+        "tests/test_login.py": [
+          "from selenium.webdriver.common.by import By",
+          'driver.find_element(By.ID, "email")',
+          'driver.find_element(By.NAME, "email")',
+          'driver.find_element(By.ID, "plan-0")',
+          'driver.find_element(By.NAME, "phones-0")',
+          'driver.find_element(By.ID, "id_email")',
+          'driver.find_element(By.ID, "email-0")',
+          'driver.find_element(By.NAME, "gone")',
+        ].join("\n"),
+      }),
+    });
+    expect(result.missing.map((f) => `${f.line} ${f.selector}`)).toEqual([
+      "6 #id_email",
+      "7 #email-0",
+      '8 [name="gone"]',
+    ]);
+  });
+
+  it("reads the fields of a symfony form from its type", async () => {
+    const result = await check({
+      cache: false,
+      strict: true,
+      cwd: project({
+        "package.json": '{"devDependencies":{"@playwright/test":"*"}}',
+        "src/Form/RegistrationFormType.php": [
+          "<?php",
+          "namespace App\\Form;",
+          "use Symfony\\Component\\Form\\AbstractType;",
+          "class RegistrationFormType extends AbstractType",
+          "{",
+          "    public function buildForm(FormBuilderInterface $builder, array $options): void",
+          "    {",
+          "        $builder",
+          "            ->add('email', EmailType::class)",
+          "            ->add('plainPassword', RepeatedType::class, ['type' => PasswordType::class])",
+          "            // ->add('nickname', TextType::class)",
+          "            ->add('agreeTerms', CheckboxType::class);",
+          "    }",
+          "}",
+        ].join("\n"),
+        // Routes are added the same way, and are no fields
+        "src/Routing/Loader.php":
+          "<?php\n$routes->add('route_name', new Route('/x'));\n$name = 'assigned';",
+        "templates/registration/register.html.twig":
+          "{{ form(registrationForm) }}",
+        "tests/register.spec.ts": [
+          "await page.locator('#registration_form_email').fill('a@b.c')",
+          "await page.locator('[name=\"registration_form[email]\"]').fill('a@b.c')",
+          "await page.locator('#registration_form_plainPassword_first').fill('x')",
+          "await page.locator('[name=\"registration_form[plainPassword][first]\"]').fill('x')",
+          "await page.locator('#registration_form_agreeTerms').check()",
+          "await page.locator('#registration_form_nickname').fill('x')",
+          "await page.locator('[name=\"registration_form[route_name]\"]').fill('x')",
+          "await page.locator('[name=\"assigned\"]').fill('x')",
+          "await page.locator('#registration_form_email_first').fill('x')",
+        ].join("\n"),
+      }),
+    });
+    expect(result.missing.map((f) => `${f.line} ${f.selector}`)).toEqual([
+      "6 #registration_form_nickname",
+      '7 [name="registration_form[route_name]"]',
+      '8 [name="assigned"]',
+      "9 #registration_form_email_first",
+    ]);
+  });
+
+  it("stays out of what python installed", async () => {
+    const result = await check({
+      cache: false,
+      strict: true,
+      cwd: project({
+        "package.json": "{}",
+        "shop/forms.py": "class F(forms.Form):\n    mine = forms.CharField()",
+        "shop/templates/shop/form.html": "<form>{{ form }}</form>",
+        // A virtual environment, by any name, and what pip puts in one
+        "env/pyvenv.cfg": "home = /usr/bin",
+        "env/lib/pkg/forms.py":
+          "class F(forms.Form):\n    in_env = forms.CharField()",
+        ".venv/lib/pkg/forms.py":
+          "class F(forms.Form):\n    in_venv = forms.CharField()",
+        "lib/site-packages/pkg/forms.py":
+          "class F(forms.Form):\n    in_packages = forms.CharField()",
+        "lib/site-packages/pkg/templates/pkg/x.html": '<input name="in_page">',
+        "vendor/pkg/templates/x.html": '<input name="in_vendor">',
+        "tests/test_shop.py": [
+          "from selenium.webdriver.common.by import By",
+          'driver.find_element(By.NAME, "mine")',
+          'driver.find_element(By.NAME, "in_env")',
+          'driver.find_element(By.NAME, "in_venv")',
+          'driver.find_element(By.NAME, "in_packages")',
+          'driver.find_element(By.NAME, "in_page")',
+          'driver.find_element(By.NAME, "in_vendor")',
+        ].join("\n"),
+      }),
+    });
+    expect(result.missing.map((f) => `${f.line} ${f.selector}`)).toEqual([
+      '3 [name="in_env"]',
+      '4 [name="in_venv"]',
+      '5 [name="in_packages"]',
+      '6 [name="in_page"]',
+      '7 [name="in_vendor"]',
+    ]);
+  });
+
+  it("finds python tests beside what they test", async () => {
+    const test = (name: string) =>
+      [
+        "from selenium.webdriver.common.by import By",
+        'driver.find_element(By.NAME, "billing-email")',
+        `driver.find_element(By.NAME, "gone_in_${name}")`,
+      ].join("\n");
+    const result = await check({
+      cache: false,
+      cwd: project({
+        "package.json": "{}",
+        "shop/forms.py": "class F(forms.Form):\n    email = forms.CharField()",
+        "shop/templates/shop/form.html": "<form>{{ form }}</form>",
+        "shop/tests.py": test("tests"),
+        "shop/test_views.py": test("test_views"),
+        "shop/views_test.py": test("views_test"),
+        "shop/tests/checkout.py": test("checkout"),
+      }),
+    });
+    // A test is not source: what one looks for is not what another finds
+    expect(result.missing.map((f) => `${f.file} ${f.selector}`)).toEqual([
+      'shop/test_views.py [name="gone_in_test_views"]',
+      'shop/tests.py [name="gone_in_tests"]',
+      'shop/tests/checkout.py [name="gone_in_checkout"]',
+      'shop/views_test.py [name="gone_in_views_test"]',
+    ]);
+  });
+
+  it("does not take everything beside a python file for the app", async () => {
+    const result = await check({
+      cache: false,
+      cwd: project({
+        "package.json": "{}",
+        "shop/views.py": "def index(request): ...",
+        "shop/templates/shop/index.html": "<main><h1>Orders</h1></main>",
+        // The project's own papers, which no page shows
+        "README.md": "Only in the readme",
+        "notes.css": ".only-in-root-css {}",
+        "data/dump.json": '{"title": "Only in a dump"}',
+        "tests/test_shop.py": [
+          "page.goto('/')",
+          'page.get_by_text("Orders")',
+          'page.get_by_text("Only in the readme")',
+          'page.get_by_text("Only in a dump")',
+          'page.locator(".only-in-root-css")',
+        ].join("\n"),
+      }),
+    });
+    expect(result.warnings.map((f) => `${f.line} ${f.selector}`)).toEqual([
+      '3 "Only in the readme"',
+      '4 "Only in a dump"',
+    ]);
+    expect(result.missing.map((f) => `${f.line} ${f.selector}`)).toEqual([
+      "5 .only-in-root-css",
+    ]);
+  });
+
   it("knows the ids and names asp.net and laravel helpers write", async () => {
     const result = await check({
       cache: false,

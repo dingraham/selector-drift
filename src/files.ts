@@ -11,15 +11,27 @@ const SKIP_DIRS = new Set([
   ".angular",
   ".cache",
   ".turbo",
+  // Python's: what was installed, what was compiled, and what its tools keep
+  "site-packages",
+  "__pycache__",
+  ".venv",
+  ".tox",
+  ".nox",
+  ".eggs",
+  ".mypy_cache",
+  ".pytest_cache",
+  ".ruff_cache",
 ]);
+/** What marks a directory as a Python virtual environment, whatever it is called. */
+const VIRTUAL_ENV = "pyvenv.cfg";
 
 /**
- * What a build leaves behind. These are only skipped where a build would put them: at the
- * root, or next to the file that makes a directory a package. Further down the same names are
+ * What a build leaves behind, or a package manager brings in. These are only skipped where
+ * either would put them: at the root, or next to the file that makes a directory a package. Further down the same names are
  * the app's own (`src/features/build`, `src/pages/coverage`), and skipping those would hide
  * what they render.
  */
-const OUTPUT_DIRS = new Set(["dist", "build", "coverage"]);
+const OUTPUT_DIRS = new Set(["dist", "build", "coverage", "target", "vendor"]);
 const PACKAGE_FILES = new Set([
   "package.json",
   "angular.json",
@@ -31,6 +43,9 @@ const PACKAGE_FILES = new Set([
   "setup.py",
   "Cargo.toml",
   "pubspec.yaml",
+  "composer.json",
+  "Gemfile",
+  "go.mod",
 ]);
 
 export interface FileEntry {
@@ -107,15 +122,19 @@ export function listFiles(
   const isIncluded = matcher(include);
   const isExcluded = exclude.length ? matcher(exclude) : () => false;
 
-  // Drop bases nested inside another base so nothing is walked twice
+  // Drop bases nested inside another base so nothing is walked twice. The project root is
+  // the base of `**/*.ts` and `{a,b}/**`, and holds every base but those that leave it
   const bases = [...new Set(include.map(globBase))].sort(
     (a, b) => a.length - b.length,
   );
+  const leavesRoot = (base: string) => base === ".." || base.startsWith("../");
   const roots = bases.filter(
     (base, index) =>
       !bases
         .slice(0, index)
-        .some((other) => other === "" || base.startsWith(`${other}/`)),
+        .some((other) =>
+          other === "" ? !leavesRoot(base) : base.startsWith(`${other}/`),
+        ),
   );
 
   const entries: FileEntry[] = [];
@@ -126,6 +145,7 @@ export function listFiles(
     } catch {
       return; // base directory doesn't exist in this project
     }
+    if (dirents.some((dirent) => dirent.name === VIRTUAL_ENV)) return;
     const isPackage =
       relDir === "" || dirents.some((dirent) => PACKAGE_FILES.has(dirent.name));
     for (const dirent of dirents) {

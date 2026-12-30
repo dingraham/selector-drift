@@ -13,6 +13,7 @@ import {
   queriesOf,
   queryOfProperty,
   startOf,
+  TOUCHES_A_PAGE,
   worthKeeping,
   type Query,
 } from "./sinks.js";
@@ -1912,6 +1913,7 @@ function collectQueries(parsed: Parsed, facts: TestFacts, sink: Sink) {
   const flags = {
     ember: parsed.text.includes("@ember/test-helpers"),
     vue: parsed.text.includes("@vue/test-utils"),
+    dom: TOUCHES_A_PAGE.test(parsed.text),
   };
   for (const call of parsed.calls) {
     if (!call.arguments.length) continue;

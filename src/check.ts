@@ -318,6 +318,11 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
       style,
       markup: !style && !isScript(file),
       pug: /\.(?:pug|jade|haml|slim)$/.test(file),
+      // A Blade template is a page, whatever its extension says
+      ...(file.endsWith(".py")
+        ? { forms: "python" }
+        : file.endsWith(".php") &&
+          !file.endsWith(".blade.php") && { forms: "php" }),
     };
   };
 
@@ -913,7 +918,9 @@ function findFiles(
   }
   const hint = config.configFile
     ? `Check the globs in ${config.configFile}.`
-    : "Add a selector-drift.config.mjs to say where they live.";
+    : config.workspaceRoot
+      ? "This is the root of a workspace: run the check in the package that holds the tests (--cwd apps/web), or add a selector-drift.config.mjs to say where they live."
+      : "Add a selector-drift.config.mjs to say where they live.";
   if (!testEntries.length) {
     throw new ConfigError(
       `No test files found (looked for ${config.tests.join(", ")}). ${hint}`,

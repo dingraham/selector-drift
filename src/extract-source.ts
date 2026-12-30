@@ -9,7 +9,7 @@
  *               passed through props and variables, so these keep the check from failing on
  *               selectors the app really does render. `--strict` turns this tier off.
  */
-import { sourceWithoutComments } from "./comments.js";
+import { sourceWithoutComments, textWithoutComments } from "./comments.js";
 import { camelCase, namesPattern } from "./css.js";
 import { IGNORE_MARKER } from "./extract-tests.js";
 import { NAMED, bare } from "./kinds.js";
@@ -51,6 +51,8 @@ export interface KindScan {
   markup: boolean;
   /** A Pug template, where `form#login.card` puts the id and classes on the tag. */
   pug?: boolean;
+  /** Server-side code, which renders nothing itself but declares the fields of forms. */
+  forms?: "python" | "php";
 }
 
 export interface SourceMatchers {
@@ -138,9 +140,9 @@ export function sourceMatchers(
     ),
     // data-test={expression}
     jsxAttr: new RegExp(`(?<![\\w:@#.\\-\\[$])(?:${all})\\s*=\\s*\\{`, "g"),
-    // { 'data-test': value } / { dataTest: value }
+    // { 'data-test': value } / { dataTest: value }, and ['data-test' => value] in PHP and Ruby
     objectKey: new RegExp(
-      `(?:(['"])(?:${quoted})\\1|(?<![\\w$.\\-])(?:${bare}))\\s*:\\s*(?=['"\`])`,
+      `(?:(['"])(?:${quoted})\\1\\s*(?::|=>)|(?<![\\w$.\\-])(?:${bare})\\s*:)\\s*(?=['"\`])`,
       "g",
     ),
     // Angular: [attr.data-test]="expression", [dataTest]="expression" on a component, and
@@ -419,7 +421,11 @@ export function extractSource(
   // Markers are comments, so they are looked for before the comments go
   const hasIgnores = original.includes(IGNORE_MARKER);
   // What is commented out is not rendered. Offsets and lines stay where they were
-  let text = kindScan?.style ? original : sourceWithoutComments(original, file);
+  let text = kindScan?.style
+    ? original
+    : file.endsWith(".py")
+      ? textWithoutComments(original, "python")
+      : sourceWithoutComments(original, file);
   if (matchers.anyCase) {
     text = text.replace(matchers.anyCase, (name) =>
       matchers.spelling.has(name)

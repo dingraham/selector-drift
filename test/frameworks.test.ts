@@ -525,6 +525,49 @@ describe("assertions on the dom", () => {
       '[name="gone-name"]',
     ]);
   });
+
+  it("takes className and getAttribute() for an element's only in a test of a page", async () => {
+    const files = (test: string) => ({
+      "package.json": manifest(["react", "@testing-library/react"]),
+      "src/App.tsx": `export const App = () => <main className="shown" />`,
+      "src/thing.test.ts": test,
+    });
+    // A syntax tree, an XML document and a token have these names too
+    expect(
+      await missing(
+        files(`
+          import { parse } from './parser'
+          const node = parse('<root name="a"/>')
+          expect(node.getAttribute('name')).toBe('root')
+          expect(token.className).toContain('Bearer')
+          expect(highlight('let').className).toContain('keyword')
+        `),
+      ),
+    ).toEqual([]);
+    // What is rendered, queried or driven is a page, whichever library does it
+    const tests = [
+      `import { render } from '@testing-library/react'`,
+      `const { JSDOM } = require('jsdom')`,
+      `import { chromium } from 'playwright-core'`,
+      `const el = document.body.firstElementChild`,
+      `const el = host.querySelector('main')`,
+      `const el = mount(App)`,
+      `cy.get('main').then(([el]) => {})`,
+    ];
+    for (const line of tests) {
+      expect(
+        await missing(
+          files(`
+            ${line}
+            expect(el.className).toContain('shown')
+            expect(el.className).toContain('gone-class')
+            expect(el.getAttribute('name')).toBe('gone-name')
+          `),
+        ),
+        line,
+      ).toEqual([".gone-class", '[name="gone-name"]']);
+    }
+  });
 });
 
 describe("detox", () => {
