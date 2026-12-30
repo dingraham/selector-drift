@@ -13,7 +13,7 @@ import type { TestFacts } from "./extract-tests.js";
 import type { FileEntry } from "./files.js";
 
 /** Bump when the shape or meaning of cached facts changes. */
-const FORMAT = 9;
+const FORMAT = 1;
 
 interface Entry {
   m: number;
