@@ -24,13 +24,9 @@ const PACKAGE_FILES = new Set([
   "package.json",
   "angular.json",
   "project.json",
+  // React Native keeps an Android project, with a `build/` of its own, beside the app
   "build.gradle",
   "build.gradle.kts",
-  "pom.xml",
-  "pyproject.toml",
-  "setup.py",
-  "Cargo.toml",
-  "pubspec.yaml",
 ]);
 
 export interface FileEntry {

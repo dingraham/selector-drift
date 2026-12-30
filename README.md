@@ -66,8 +66,7 @@ It works the same for an id, a class, a `name` attribute or the label on a butto
 - **What it checks**: [Supported frameworks](#what-is-supported) · [Monorepos](#monorepos) ·
   [What it finds](#what-it-finds) · [Selector kinds](#selector-kinds) ·
   [Unused attributes](#unused-attributes)
-- **Reference**: [Command line](#command-line) · [Configuration](#configuration) ·
-  [Other languages](#other-languages) · [API](#api)
+- **Reference**: [Command line](#command-line) · [Configuration](#configuration) · [API](#api)
 - **Help**: [Troubleshooting](#troubleshooting) · [Limitations](#limitations) ·
   [Contributing](#contributing)
 
@@ -264,8 +263,8 @@ Detection reads `dependencies`, `devDependencies` and `peerDependencies`.
 | Angular `TestBed`   | `@angular/core` together with `karma`, `jasmine-core`, `@angular/build` or `@angular-devkit/build-angular`                             | `src/**/*.spec.ts`                                                                     |
 | Ember (QUnit)       | `ember-qunit`, `ember-mocha`, `@ember/test-helpers`                                                                                    | `tests/`, including `.gjs` and `.gts` files                                            |
 
-Tests are read in JavaScript and TypeScript only. A suite in
-[another language](#other-languages) is not checked.
+Tests are read in JavaScript and TypeScript. Want another language or framework supported?
+[Open an issue](https://github.com/dingraham/selector-drift/issues) and I'll look into it.
 
 ### Frontends
 
@@ -679,21 +678,6 @@ on the attribute's line, or on a line of its own above the attribute or its tag.
 
 [↑ Back to contents](#contents)
 
-## Other languages
-
-Only JavaScript and TypeScript tests are read. A suite written in Java, Kotlin, Python, C# or Ruby
-is not checked, whichever library drives the browser: Selenium, Selenide, Capybara, or Playwright
-for Python, Java or .NET.
-
-The same goes for source. The [frontends](#frontends) listed are supported; an app rendered on the
-server by Rails, Django, Laravel, ASP.NET and the like is not, since the ids and names their form
-helpers write are not known.
-
-Need one of these? [Open an issue](https://github.com/dingraham/selector-drift/issues) that names
-the language and the library, and I'll look into it.
-
-[↑ Back to contents](#contents)
-
 ## API
 
 ```js
@@ -722,7 +706,6 @@ test file that could not be read has a `file`, `line` and `message`.
 | Symptom                                        | Fix                                                                                                    |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | No test files or source files found            | Set [`tests`](#tests) and [`source`](#source) to where yours are                                       |
-| No JavaScript or TypeScript test files found   | Your tests are in [another language](#other-languages), which is not supported                         |
 | Components from another package are reported   | The app's `package.json` doesn't list that package. Add it there, or set [`source`](#source)           |
 | Playwright tests are not found                 | Your `testDir` is computed or outside the project. Set [`tests`](#tests)                               |
 | Every `getByTestId()` value is reported        | Your test id attribute was not picked up. List it under [`attributes`](#attributes)                    |
@@ -759,8 +742,6 @@ The check is static and tuned to never fail on a selector that exists, so it can
 - **Generated class names can't be matched**: CSS Modules, styled-components and the like. Select
   those elements another way, or set `class: "off"` under [`selectors`](#selectors).
 - **Text is matched as written.** Text built from pieces, or formatted at runtime, is a warning.
-- **Only JavaScript and TypeScript tests are read**, against the [frontends](#frontends) listed.
-  [Other languages](#other-languages) and server-rendered apps are not supported.
 - **The unused list is advisory** when selectors were skipped.
 
 [↑ Back to contents](#contents)
@@ -776,8 +757,7 @@ npm run bench     # cold and warm runs on a generated 1,800-file project
 
 The fixture projects in `test/fixtures` are set up the way each framework recommends, with drift
 planted in them; the tests assert that exactly that drift is reported. `test/matrix.test.ts` runs
-every test framework against every frontend, and `test/languages.test.ts` covers the languages
-that are read as text. To try a build against a real project:
+every test framework against every frontend. To try a build against a real project:
 
 ```sh
 npm run build

@@ -244,7 +244,7 @@ const SPREAD_CALL =
 const WHOLE_HOLE = /^\$\{([^{}]*)\}$/;
 
 /** A line that holds a comment and nothing else, in any of the languages read here. */
-const COMMENT_ONLY = /^\s*(?:<!--|\/\/|\/\*|\*|\{\s*\/\*|\{\{!|\{#|<%#|@\*|#)/;
+const COMMENT_ONLY = /^\s*(?:<!--|\/\/|\/\*|\*|\{\s*\/\*|\{\{!|<%#)/;
 
 export const templateToPattern = (body: string) =>
   collapse(body.replace(/\$\{[^}]*\}/g, WILD));

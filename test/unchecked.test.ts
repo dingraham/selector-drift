@@ -375,12 +375,10 @@ describe("markup that is commented out", () => {
     ).toEqual(["old-block", "old-html", "old-jsx", "old-line"]);
   });
 
-  it("is read in the comment syntax of the template language", async () => {
+  it("is read in the comment syntax of handlebars", async () => {
     expect(
       await missing({
-        "app/a.hbs": `{{!-- <i data-test="old-html" /> --}}\n{{! <i data-test="old-jsx" /> }}\n<i data-test="live" />`,
-        "app/b.erb": `<%# <i data-test="old-line" /> %>\n<i data-test="in-string" />`,
-        "app/c.html": `{% block x %}{# <i data-test="old-block" /> #}{% endblock %}`,
+        "app/a.hbs": `{{!-- <i data-test="old-html" /> --}}\n{{! <i data-test="old-jsx" /> }}\n<i data-test="live" />\n<i data-test="in-string" />`,
         "cypress/e2e/a.cy.ts": test,
         "selector-drift.config.json": JSON.stringify({
           source: ["app/**/*"],

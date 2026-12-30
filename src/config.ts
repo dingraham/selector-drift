@@ -158,8 +158,7 @@ const LEVELS: Level[] = ["error", "warn", "off"];
 
 const STYLE_EXTENSIONS = "{css,scss,sass,less,styl,pcss}";
 /** Translations, content and fixtures: where text lives when it isn't in a component. */
-const TEXT_EXTENSIONS =
-  "{json,yml,yaml,po,properties,arb,ftl,md,mdx,html,htm,txt}";
+const TEXT_EXTENSIONS = "{json,yml,yaml,po,ftl,md,mdx,html,htm,txt}";
 /** Where translation files usually sit when they aren't under the source directory. */
 const LOCALE_DIRS = [
   "locales",
@@ -782,9 +781,7 @@ export async function loadConfig(
       ...beside(source, TEXT_EXTENSIONS),
       // Fixtures a test feeds to the app are where the text it then looks for comes from
       ...beside(tests, "json"),
-      ...LOCALE_DIRS.map(
-        (dir) => `${dir}/**/*.{json,yml,yaml,js,ts,po,properties,arb,ftl}`,
-      ),
+      ...LOCALE_DIRS.map((dir) => `${dir}/**/*.{json,yml,yaml,js,ts,po,ftl}`),
     ],
     dependencies: [...dependencies],
     detected: {

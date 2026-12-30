@@ -13,18 +13,9 @@
 
 const STRING = `"(?:[^"\\\\\\n]|\\\\.)*"|'(?:[^'\\\\\\n]|\\\\.)*'`;
 
-/** What each kind of template adds to HTML's and JavaScript's comments. */
-const TEMPLATE_COMMENTS: [RegExp, string][] = [
-  [
-    /\.(?:hbs|handlebars|gjs|gts)$/,
-    `\\{\\{!--[\\s\\S]*?--\\}\\}|\\{\\{![\\s\\S]*?\\}\\}`,
-  ],
-  [/\.erb$/, `<%#[\\s\\S]*?%>`],
-  [/\.(?:cshtml|razor)$/, `@\\*[\\s\\S]*?\\*@`],
-  [/\.(?:jinja2?|j2|twig|njk)$/, `\\{#[\\s\\S]*?#\\}`],
-];
-/** Django and Jinja templates are often plain `.html`: told by the `{% %}` tags they use. */
-const JINJA = `\\{#[\\s\\S]*?#\\}`;
+/** What a Handlebars template adds to HTML's and JavaScript's comments. */
+const HANDLEBARS = /\.(?:hbs|handlebars|gjs|gts)$/;
+const HANDLEBARS_COMMENTS = `\\{\\{!--[\\s\\S]*?--\\}\\}|\\{\\{![\\s\\S]*?\\}\\}`;
 
 const sourcePatterns = new Map<string, RegExp>();
 
@@ -44,17 +35,13 @@ function sourcePattern(extra: string): RegExp {
 
 const blank = (text: string) => text.replace(/[^\n]/g, " ");
 
-const MAY_HAVE_COMMENTS = /<!--|\/\*|\/\/|\{\{!|<%#|@\*|\{#/;
+const MAY_HAVE_COMMENTS = /<!--|\/\*|\/\/|\{\{!/;
 
 /** A frontend source file without its comments. */
 export function sourceWithoutComments(text: string, file: string): string {
   if (!MAY_HAVE_COMMENTS.test(text)) return text;
-  const extra = TEMPLATE_COMMENTS.filter(([extension]) => extension.test(file))
-    .map(([, pattern]) => pattern)
-    .join("|");
-  const jinja = !extra && /\.html?$/.test(file) && text.includes("{%");
   return text.replace(
-    sourcePattern(jinja ? JINJA : extra),
+    sourcePattern(HANDLEBARS.test(file) ? HANDLEBARS_COMMENTS : ""),
     (match, string?: string, block?: string) => {
       if (string !== undefined) return match;
       // A `/*` inside a template literal is text, and what closes it may be far away: a
