@@ -11,12 +11,12 @@ export function App({ todos }: { todos: { id: number; title: string; done: boole
     <main>
       <Card testId="stats" title="Stats" />
       <form data-testid="new-todo-form">
-        <input data-testid="new-todo-input" />
+        <input data-testid="new-todo-input" aria-label="New todo" />
         <Button testId="add-todo">Add</Button>
       </form>
       <Filters onChange={() => {}} />
       {todos.length === 0 && <p data-testid={EMPTY_STATE}>Nothing to do</p>}
-      <ul>
+      <ul id="todo-list">
         {todos.map((todo) => (
           <TodoItem key={todo.id} todo={todo} />
         ))}

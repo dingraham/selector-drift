@@ -12,7 +12,7 @@
 import { camelCase, namesPattern } from "./css.js";
 import { IGNORE_MARKER } from "./extract-tests.js";
 import { bare } from "./kinds.js";
-import { extractKinds, type KindOptions } from "./source-kinds.js";
+import { extractKinds, fillHoles, type KindOptions } from "./source-kinds.js";
 import { WILD, collapse, isPureWildcard } from "./sym.js";
 
 export interface SourceFacts {
@@ -41,6 +41,8 @@ export interface KindScan {
   style: boolean;
   /** HTML or a template language, as opposed to a script. */
   markup: boolean;
+  /** A Pug template, where `form#login.card` puts the id and classes on the tag. */
+  pug?: boolean;
 }
 
 export interface SourceMatchers {
@@ -265,10 +267,9 @@ export function extractSource(
   };
 
   const addAttribute = (raw: string, offset: number) => {
-    // Angular interpolation inside an attribute: `row-{{ id }}`
-    const value = raw.includes("{{")
-      ? collapse(raw.replace(/\{\{[^}]*\}\}/g, WILD))
-      : raw;
+    // Interpolation inside an attribute: `row-{{ id }}` in Angular and Ember, `row-{id}` in
+    // Svelte, `row-${id}` in a Lit template
+    const value = fillHoles(raw);
     if (!value || isPureWildcard(value)) return; // fully dynamic: nothing to learn here
     if (!value.includes(WILD)) {
       if (!exact.has(value)) exact.set(value, lineOf(offset));

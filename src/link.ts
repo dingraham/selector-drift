@@ -11,7 +11,13 @@ import {
   type Parts,
   type Wanted,
 } from "./selector.js";
-import { Linker, WILD, type Ctx, type Transform } from "./sym.js";
+import {
+  Linker,
+  WILD,
+  isPureWildcard,
+  type Ctx,
+  type Transform,
+} from "./sym.js";
 
 export interface ConfiguredHelper {
   name: string;
@@ -24,6 +30,8 @@ interface LocatedDef extends HelperDef {
 }
 
 const MAX_HELPER_DEPTH = 12;
+
+const CONTAINER_FIRST = /^(?:get|query|find)(?:All)?ByTestId$/;
 
 /** With nothing wanted, calls that take a selector are passed over. */
 const NOTHING_WANTED: Wanted = {
@@ -104,7 +112,21 @@ export class UseResolver {
     const configured = this.configured.get(body.h);
     if (configured) {
       const arg = body.a[configured.arg];
-      return arg === undefined ? null : this.linker.strings(arg, ctx, depth);
+      if (arg === undefined) return null;
+      const values = this.linker.strings(arg, ctx, depth);
+      // Testing Library's standalone queries take the container first:
+      // getByTestId(container, 'save')
+      const next = body.a[configured.arg + 1];
+      if (
+        body.m === 0 &&
+        next !== undefined &&
+        CONTAINER_FIRST.test(body.h) &&
+        values.every(isPureWildcard)
+      ) {
+        const second = this.linker.strings(next, ctx, depth);
+        if (second.some((value) => !isPureWildcard(value))) return second;
+      }
+      return values;
     }
 
     const defs = this.matchingDefs(body, ctx.file);

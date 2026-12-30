@@ -83,7 +83,8 @@ function needle(text: string): Needle | undefined {
     .filter((part) => part.length > 1);
   const all = parts.join(" ").toLowerCase().match(WORD) ?? [];
   if (!all.length) return undefined;
-  const long = all.filter((word) => word.length > 2);
+  // "Sign up" must not be found wherever "Sign in" is: only single letters are let go
+  const long = all.filter((word) => word.length > 1);
   const words = long.length ? long : all;
   return {
     text,

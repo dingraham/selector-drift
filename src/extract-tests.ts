@@ -9,7 +9,13 @@
  */
 import type { CssMatchers } from "./css.js";
 import type { SourceFacts } from "./extract-source.js";
-import { queriesOf, startOf, worthKeeping } from "./sinks.js";
+import {
+  queriesOf,
+  queryOfProperty,
+  startOf,
+  worthKeeping,
+  type Query,
+} from "./sinks.js";
 import {
   DYN,
   WILD,
@@ -88,6 +94,8 @@ export interface Parsed {
   text: string;
   lineStarts: number[];
   calls: Node[];
+  /** Object properties that hold a selector: `{ selector: '#menu' }`. */
+  held: { node: Node; query: Query }[];
   hasIgnores: boolean;
 }
 
@@ -205,10 +213,15 @@ function unwrap(node: Node): Node {
 /** Links every node to its parent and collects call expressions in one pass. */
 export function prepare(program: Node, text: string): Parsed {
   const calls: Node[] = [];
+  const held: Parsed["held"] = [];
   const stack: Node[] = [program];
   while (stack.length) {
     const node = stack.pop();
     if (node.type === "CallExpression") calls.push(node);
+    else if (node.type === "Property") {
+      const query = queryOfProperty(node);
+      if (query) held.push({ node, query });
+    }
     for (const key in node) {
       if (SKIP_KEYS.has(key)) continue;
       const value = node[key];
@@ -234,6 +247,7 @@ export function prepare(program: Node, text: string): Parsed {
     text,
     lineStarts,
     calls,
+    held,
     hasIgnores: text.includes(IGNORE_MARKER),
   };
 }
@@ -710,6 +724,30 @@ function isTopLevel(node: Node): boolean {
   return parent?.type === "Program";
 }
 
+/** `Cypress.Commands.<method>(...)` */
+function isCommandsCall(call: Node, method: string): boolean {
+  const callee = unwrap(call.callee);
+  return (
+    callee.type === "MemberExpression" &&
+    callee.property?.name === method &&
+    callee.object.type === "MemberExpression" &&
+    callee.object.property?.name === "Commands"
+  );
+}
+
+/** Does the command receive the subject of the chain before its own arguments? */
+const takesSubject = (call: Node) =>
+  call.arguments.some(
+    (arg: Node) =>
+      arg.type === "ObjectExpression" &&
+      arg.properties.some(
+        (prop: Node) =>
+          prop.type === "Property" &&
+          keyName(prop.key) === "prevSubject" &&
+          !(prop.value.type === "Literal" && prop.value.value === false),
+      ),
+  );
+
 /** The name call sites use for this function, if it has one we can match on. */
 function helperIdentity(
   fn: Node,
@@ -732,9 +770,22 @@ function helperIdentity(
     !parent.computed
   ) {
     const name = keyName(parent.key);
-    return name === undefined
-      ? undefined
-      : { n: name, st: "member", off: 0, top: false };
+    if (name === undefined) return undefined;
+    // Cypress.Commands.addAll([options], { name(args) { ... } })
+    const call = parent.parent?.parent;
+    if (
+      call?.type === "CallExpression" &&
+      call.arguments.includes(parent.parent) &&
+      isCommandsCall(call, "addAll")
+    ) {
+      return {
+        n: name,
+        st: "command",
+        off: takesSubject(call) ? 1 : 0,
+        top: false,
+      };
+    }
+    return { n: name, st: "member", off: 0, top: false };
   }
   if (
     parent.type === "MethodDefinition" &&
@@ -746,34 +797,22 @@ function helperIdentity(
       ? undefined
       : { n: name, st: "member", off: 0, top: false };
   }
-  // Cypress.Commands.add('name', [options], fn)
+  // Cypress.Commands.add('name', [options], fn), and addQuery('name', fn)
   if (parent.type === "CallExpression" && parent.arguments.includes(fn)) {
     const callee = unwrap(parent.callee);
     const first = parent.arguments[0];
-    if (
-      callee.type === "MemberExpression" &&
-      callee.property?.name === "add" &&
-      callee.object.type === "MemberExpression" &&
-      callee.object.property?.name === "Commands" &&
-      first?.type === "Literal" &&
-      typeof first.value === "string"
-    ) {
-      const hasSubject = parent.arguments.some(
-        (arg: Node) =>
-          arg.type === "ObjectExpression" &&
-          arg.properties.some(
-            (prop: Node) =>
-              prop.type === "Property" &&
-              keyName(prop.key) === "prevSubject" &&
-              !(prop.value.type === "Literal" && prop.value.value === false),
-          ),
-      );
+    const named = first?.type === "Literal" && typeof first.value === "string";
+    if (named && isCommandsCall(parent, "add")) {
       return {
         n: first.value,
         st: "command",
-        off: hasSubject ? 1 : 0,
+        off: takesSubject(parent) ? 1 : 0,
         top: false,
       };
+    }
+    // The outer function of a query takes the arguments; the one it returns, the subject
+    if (named && isCommandsCall(parent, "addQuery")) {
+      return { n: first.value, st: "command", off: 0, top: false };
     }
     // WebdriverIO: browser.addCommand('name', fn)
     if (
@@ -977,9 +1016,18 @@ function standalone(text: string, needle: string): number {
 function collectQueries(parsed: Parsed, facts: TestFacts, sink: Sink) {
   const typed = new Set<string>();
   const lookups = new Map<string, number>();
+  const queries: { node: Node; start: number; query: Query }[] = [];
   for (const call of parsed.calls) {
     if (!call.arguments.length) continue;
-    for (const query of queriesOf(call)) {
+    const start = startOf(call);
+    for (const query of queriesOf(call))
+      queries.push({ node: call, start, query });
+  }
+  for (const { node, query } of parsed.held) {
+    queries.push({ node, start: node.value.start, query });
+  }
+  {
+    for (const { node, start, query } of queries) {
       const st = newState();
       const argument = unwrap(query.arg);
       const sym =
@@ -1009,7 +1057,7 @@ function collectQueries(parsed: Parsed, facts: TestFacts, sink: Sink) {
         query.on === undefined
           ? { q: sym, as: query.as }
           : { q: sym, as: query.as, on: lower(unwrap(query.on), st, 0) };
-      register(parsed, call, startOf(call), body, st, sink);
+      register(parsed, node, start, body, st, sink);
     }
   }
   // Text the file also holds somewhere else is text it supplies: a mocked response, the

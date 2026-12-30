@@ -42,7 +42,7 @@ export type Evaluate = (expression: string) => string[];
 const HOLE =
   /\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|<%[\s\S]*?%>|\$\{[^}]*\}|\{[^{}]*\}/g;
 
-const fillHoles = (value: string) =>
+export const fillHoles = (value: string) =>
   value.includes("{") || value.includes("<%")
     ? collapse(value.replace(HOLE, WILD))
     : value;
@@ -176,6 +176,112 @@ export function classesIn(expression: string, emit: (token: string) => void) {
   }
 }
 
+/** Where the initializer starting at `start` ends: its `;`, or the line that completes it. */
+function initializerEnd(text: string, start: number, limit = 1500): number {
+  let depth = 0;
+  const end = Math.min(text.length, start + limit);
+  for (let i = start; i < end; i++) {
+    const ch = text[i]!;
+    if (ch === '"' || ch === "'" || ch === "`") {
+      i = skipString(text, i) - 1;
+    } else if (ch === "(" || ch === "[" || ch === "{") {
+      depth++;
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      if (depth-- === 0) return i;
+    } else if (depth === 0) {
+      if (ch === ";") return i;
+      if (
+        ch === "\n" &&
+        !/[=+?:|&,(]\s*$/.test(text.slice(Math.max(start, i - 20), i)) &&
+        !/^\s*[.?:+|&]/.test(text.slice(i, i + 40))
+      ) {
+        return i;
+      }
+    }
+  }
+  return end;
+}
+
+/** `classes`, `this.classes`, `classes.value`, `classes()`: a class list kept under a name. */
+const REFERENCE = /^\s*(?:this\.)?([A-Za-z_$][\w$]*)(?:\.value|\(\))?\s*$/;
+const NOT_A_NAME = /^(?:class|className|undefined|null|true|false|props)$/;
+
+/**
+ * The classes of a bound expression. A bare name is followed to where the file declares it,
+ * so `:class="classes"` finds `const classes = computed(() => ({ card: true }))`.
+ */
+function classesOf(
+  text: string,
+  expression: string,
+  followed: Set<string>,
+  emit: (token: string) => void,
+) {
+  classesIn(expression, emit);
+  const name = REFERENCE.exec(expression)?.[1];
+  if (!name || NOT_A_NAME.test(name) || followed.has(name)) return;
+  followed.add(name);
+  const id = name.replace(/\$/g, "\\$");
+  // A declaration, a class field (which needs its spaces, to tell it from an attribute), or a
+  // method or getter that returns the list
+  const declared = new RegExp(
+    `\\b(?:const|let|var)\\s+${id}\\s*(?::[^=;\\n]+)?=\\s*(?!=)` +
+      `|^[ \\t]*(?:(?:public|private|protected|readonly|static)\\s+)*${id}\\s+=\\s+` +
+      `|\\b${id}\\s*\\(\\)\\s*(?::[^{;\\n]+)?\\{`,
+    "gm",
+  );
+  let seen = 0;
+  for (const match of text.matchAll(declared)) {
+    if (++seen > 4) break;
+    const start = match.index + match[0].length;
+    const end = match[0].endsWith("{")
+      ? closing(text, start - 1)
+      : initializerEnd(text, start);
+    if (end !== -1) classesIn(text.slice(start, end), emit);
+  }
+}
+
+/**
+ * What a Handlebars expression can render: `concat "row-" @id` renders row-*, and
+ * `if @on "open" "closed"` either of its strings.
+ */
+function mustache(expression: string): string[] {
+  const tokens = expression.match(/"[^"]*"|'[^']*'|\([^)]*\)|\S+/g) ?? [];
+  const isString = (token: string) => /^["']/.test(token);
+  if (tokens[0] !== "concat") {
+    return tokens.filter(isString).map((token) => token.slice(1, -1));
+  }
+  return [
+    collapse(
+      tokens
+        .slice(1)
+        .map((token) => (isString(token) ? token.slice(1, -1) : WILD))
+        .join(""),
+    ),
+  ];
+}
+
+/**
+ * The end of a quoted attribute value. Handlebars allows the same quote again inside its
+ * braces: class="card {{if @open "is-open"}}".
+ */
+function quotedEnd(text: string, at: number, mustaches: boolean): number {
+  const quote = text[at]!;
+  let end = text.indexOf(quote, at + 1);
+  if (end === -1 || !mustaches) return end;
+  let from = at + 1;
+  for (;;) {
+    const open = text.slice(from, end).indexOf("{{");
+    if (open === -1) return end;
+    const close = text.indexOf("}}", from + open + 2);
+    if (close === -1 || close - at > 2000) return end;
+    from = close + 2;
+    if (close > end) {
+      end = text.indexOf(quote, from);
+      if (end === -1) return -1;
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Patterns
 // ---------------------------------------------------------------------------
@@ -213,7 +319,16 @@ const HEX = /^[0-9a-fA-F]{3,8}$/;
 /** SCSS: `&__title`, `&--open` inside a block. */
 const NESTED_SUFFIX = /&((?:__|--|-|_)[\w-]+)/g;
 
-const SET_ATTRIBUTE = /setAttribute\(\s*(['"])([\w:-]+)\1\s*,\s*(?=['"`])/g;
+/** The DOM's `setAttribute('id', 'a')`, and jQuery's `.attr('id', 'a')` and `.prop()`. */
+const SET_ATTRIBUTE =
+  /(?:setAttribute|\.attr|\.prop)\(\s*(['"])([\w:-]+)\1\s*,\s*(?=['"`])/g;
+/** Angular's `host: { id: 'main' }`. */
+const HOST_ID = /\bhost\s*:\s*\{[^{}]*?\bid['"]?\s*:\s*(?=['"`])/g;
+/** A Pug template inside a Vue file. */
+const PUG_BLOCK =
+  /<template\b[^>]*\blang=["'](?:pug|jade)["'][^>]*>([\s\S]*?)<\/template>/g;
+/** Pug writes ids and classes onto the tag: `form#login.card.is-open`. */
+const PUG_TAG = /^[ \t]*(?:[A-Za-z][\w-]*)?((?:[.#][A-Za-z_-][\w-]*)+)/gm;
 /** Form libraries that put a `name` on the field they register. */
 const REGISTERED = /(?:register|useField|useController)\(\s*(?=['"`])/g;
 const UNQUOTED = /[^\s"'=<>`{}]+/y;
@@ -281,6 +396,8 @@ function attributes(
   emit: KindEmit,
 ) {
   const prefixes = new Map(options.names);
+  const mustaches = text.includes("{{");
+  const followed = new Set<string>();
   for (let eq = text.indexOf("="); eq !== -1; eq = text.indexOf("=", eq + 1)) {
     const next = text.charCodeAt(eq + 1);
     if (next === 61 || next === 62) {
@@ -381,11 +498,11 @@ function attributes(
         if (literal) add(literal.value);
       }
     } else if (ch === '"' || ch === "'") {
-      const end = text.indexOf(ch, at + 1);
+      const end = quotedEnd(text, at, mustaches);
       if (end === -1) continue;
       const value = text.slice(at + 1, end);
       if (form === "bound") {
-        if (isClass) classesIn(value, addClass);
+        if (isClass) classesOf(text, value, followed, addClass);
         else for (const result of evaluate(value)) add(result);
       } else if (isClass) {
         if (value.includes("{")) {
@@ -404,8 +521,14 @@ function attributes(
       const end = closing(text, at);
       if (end === -1) continue;
       const inner = text.slice(at + 1, end - 1);
-      if (isClass) classesIn(inner, addClass);
-      else for (const result of evaluate(inner)) add(result);
+      if (isClass) {
+        classesOf(text, inner, followed, addClass);
+      } else if (inner.startsWith("{")) {
+        // Handlebars: id={{concat "row-" @id}}
+        for (const result of mustache(inner.slice(1, -1))) add(result);
+      } else {
+        for (const result of evaluate(inner)) add(result);
+      }
     } else if (markup && form === "plain" && !spaced) {
       // id=save, as HTML allows
       if (nameStart > 0 && !isSpaceCode(text.charCodeAt(nameStart - 1))) {
@@ -474,11 +597,26 @@ function classes(text: string, emit: KindEmit) {
 export function extractKinds(
   text: string,
   options: KindOptions,
-  file: { style: boolean; markup: boolean },
+  file: { style: boolean; markup: boolean; pug?: boolean },
   evaluate: Evaluate,
   emit: KindEmit,
 ) {
   if (file.style) return stylesheet(text, options, emit);
+
+  const pug = (template: string, offset: number) => {
+    for (const match of template.matchAll(PUG_TAG)) {
+      for (const [token] of match[1]!.matchAll(/[.#][\w-]+/g)) {
+        const isId = token[0] === "#";
+        if (isId ? options.ids : options.classes) {
+          emit.add((isId ? ID : CLASS) + token.slice(1), offset + match.index);
+        }
+      }
+    }
+  };
+  if (file.pug) pug(text, 0);
+  else if (text.includes('lang="pug"') || text.includes("lang='pug'")) {
+    for (const match of text.matchAll(PUG_BLOCK)) pug(match[1]!, match.index);
+  }
 
   if (text.includes("<style")) {
     for (const match of text.matchAll(STYLE_BLOCK)) {
@@ -518,6 +656,12 @@ export function extractKinds(
           emit.add(prefix + value, match.index);
       }
     }
+    if (options.ids) {
+      for (const match of text.matchAll(HOST_ID)) {
+        const value = literalAt(match.index + match[0].length);
+        if (value) emit.add(ID + value, match.index);
+      }
+    }
   }
   const plain = prefixes.get("name");
   if (plain !== undefined && /register|useField|useController/.test(text)) {
@@ -527,7 +671,7 @@ export function extractKinds(
       if (value) emit.add(plain + value, match.index);
     }
   }
-  if (text.includes("setAttribute(")) {
+  if (/setAttribute\(|\.attr\(|\.prop\(/.test(text)) {
     for (const match of text.matchAll(SET_ATTRIBUTE)) {
       const attribute = match[2]!.toLowerCase();
       const value = literalAt(match.index + match[0].length);

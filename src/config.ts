@@ -102,6 +102,7 @@ const SCRIPT = "{ts,tsx,js,jsx,mjs,cjs}";
 /** Files under source globs that are tests, stories or type declarations, not app code. */
 const SOURCE_EXCLUDE = [
   `**/*.{spec,test,cy,e2e,stories,story}.${SCRIPT}`,
+  "**/*.{stories,story}.{vue,svelte,mdx}",
   "**/*.d.ts",
   "**/__tests__/**",
   "**/__mocks__/**",
@@ -155,7 +156,10 @@ const beside = (globs: string[], extensions: string) =>
 
 interface Preset {
   name: string;
+  /** Any one of these being installed selects the preset... */
   dependency: string[];
+  /** ...as long as all of these are too. */
+  requires?: string[];
   globs: string[];
 }
 
@@ -167,10 +171,18 @@ const inDirs = (dirs: string[], extensions: string) =>
  * Every preset whose dependency is installed contributes its globs, so a project with both
  * Cypress and Playwright, or both Vue and React, is covered without configuration.
  */
+/** Where component and unit tests live: beside the source, or in a folder of their own. */
+const COMPONENT_TESTS = [
+  `src/**/*.{test,spec}.${SCRIPT}`,
+  `src/**/__tests__/**/*.${SCRIPT}`,
+  ...inDirs(["test", "tests", "__tests__"], SCRIPT),
+];
+
 const TEST_PRESETS: Preset[] = [
   {
     name: "cypress",
     dependency: ["cypress"],
+    // `specPattern` from cypress.config is added to these
     globs: [`cypress/**/*.${SCRIPT}`, `src/**/*.cy.${SCRIPT}`],
   },
   {
@@ -182,12 +194,73 @@ const TEST_PRESETS: Preset[] = [
   {
     name: "webdriverio",
     dependency: ["webdriverio", "@wdio/cli"],
-    globs: inDirs(["test", "tests", "e2e"], SCRIPT),
+    // `features` is where the Cucumber setup puts its steps and page objects
+    globs: inDirs(["test", "tests", "e2e", "features"], SCRIPT),
   },
   {
     name: "selenium",
     dependency: ["selenium-webdriver"],
     globs: inDirs(["test", "tests", "e2e"], SCRIPT),
+  },
+  {
+    name: "puppeteer",
+    dependency: ["puppeteer", "puppeteer-core", "jest-puppeteer"],
+    globs: inDirs(["test", "tests", "e2e", "__tests__"], SCRIPT),
+  },
+  {
+    name: "testcafe",
+    dependency: ["testcafe"],
+    globs: inDirs(["test", "tests", "e2e", "testcafe"], SCRIPT),
+  },
+  {
+    name: "nightwatch",
+    dependency: ["nightwatch"],
+    globs: inDirs(["test", "tests", "e2e", "nightwatch"], SCRIPT),
+  },
+  {
+    name: "testing-library",
+    dependency: [
+      "@testing-library/dom",
+      "@testing-library/react",
+      "@testing-library/vue",
+      "@testing-library/angular",
+      "@testing-library/svelte",
+      "@testing-library/preact",
+      "@testing-library/user-event",
+      "@testing-library/jest-dom",
+      "@solidjs/testing-library",
+      "@noma.to/qwik-testing-library",
+    ],
+    globs: COMPONENT_TESTS,
+  },
+  {
+    name: "vue-test-utils",
+    dependency: ["@vue/test-utils"],
+    globs: COMPONENT_TESTS,
+  },
+  {
+    name: "vitest-browser",
+    dependency: [
+      "@vitest/browser",
+      "@vitest/browser-playwright",
+      "@vitest/browser-webdriverio",
+      "vitest-browser-react",
+      "vitest-browser-vue",
+      "vitest-browser-svelte",
+    ],
+    globs: COMPONENT_TESTS,
+  },
+  {
+    // The specs `ng test` runs, which query the DOM through By.css() and querySelector()
+    name: "angular-testbed",
+    dependency: [
+      "karma",
+      "jasmine-core",
+      "@angular/build",
+      "@angular-devkit/build-angular",
+    ],
+    requires: ["@angular/core"],
+    globs: ["src/**/*.spec.ts"],
   },
 ];
 
@@ -220,10 +293,48 @@ const SOURCE_PRESETS: Preset[] = [
     dependency: ["@angular/core"],
     globs: [`src/**/*.{html,${EXTENSIONS}}`],
   },
+  {
+    name: "svelte",
+    dependency: ["svelte", "@sveltejs/kit"],
+    globs: [`src/**/*.{svelte,html,${EXTENSIONS}}`],
+  },
+  {
+    name: "solid",
+    dependency: ["solid-js"],
+    globs: [`src/**/*.${SCRIPT}`],
+  },
+  {
+    name: "astro",
+    dependency: ["astro"],
+    globs: [`src/**/*.{astro,vue,svelte,html,mdx,${EXTENSIONS}}`],
+  },
+  {
+    name: "qwik",
+    dependency: ["@builder.io/qwik", "@qwik.dev/core"],
+    globs: [`src/**/*.{mdx,${EXTENSIONS}}`],
+  },
+  {
+    name: "lit",
+    dependency: ["lit", "lit-element", "lit-html"],
+    globs: [`src/**/*.{html,${EXTENSIONS}}`],
+  },
+  {
+    // React Router's framework mode, and Remix before it, keep the app in `app/`
+    name: "react-router",
+    dependency: ["@react-router/dev", "@remix-run/react"],
+    globs: inDirs(["app", "src"], SCRIPT),
+  },
+  {
+    name: "ember",
+    dependency: ["ember-source"],
+    globs: [`app/**/*.{hbs,gjs,gts,html,${EXTENSIONS}}`],
+  },
 ];
 
 const FALLBACK_TESTS = inDirs(["cypress", "e2e", "tests", "test"], SCRIPT);
-const FALLBACK_SOURCE = [`src/**/*.{vue,html,${EXTENSIONS}}`];
+const FALLBACK_SOURCE = [
+  `src/**/*.{vue,svelte,astro,html,htm,hbs,ejs,pug,${EXTENSIONS}}`,
+];
 
 /**
  * Query functions whose first argument is a test-id value: Playwright's `getByTestId` (in
@@ -239,36 +350,70 @@ const BUILTIN_HELPERS = [
   "queryAllByTestId",
   "findByTestId",
   "findAllByTestId",
+  // jest-dom
+  "toContainAnyByTestId",
+  "toContainOneByTestId",
 ];
+
+/** The text of `<name>.config.<ext>` in the project root, whichever extension it has. */
+function readToolConfig(cwd: string, name: string): string | undefined {
+  for (const extension of ["ts", "mts", "cts", "js", "mjs", "cjs"]) {
+    try {
+      return readFileSync(path.join(cwd, `${name}.${extension}`), "utf8");
+    } catch {
+      // Not this extension
+    }
+  }
+  return undefined;
+}
+
+const readKey = (text: string, key: string) =>
+  new RegExp(`\\b${key}\\s*:\\s*(['"\`])([^'"\`\\n]+)\\1`).exec(text)?.[2];
+
+/**
+ * `testIdAttribute` as Playwright and Vitest's browser mode configure it. Playwright takes
+ * several, separated by commas.
+ */
+const readTestIdAttributes = (text: string | undefined) =>
+  ((text && readKey(text, "testIdAttribute")) || "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => /^[\w:-]+$/.test(name));
 
 /** What we can learn from playwright.config.* without running it. */
 function readPlaywrightConfig(cwd: string): {
   testDir?: string;
-  testIdAttribute?: string;
+  testIdAttributes: string[];
 } {
-  for (const extension of ["ts", "mts", "js", "mjs", "cjs"]) {
-    let text: string;
-    try {
-      text = readFileSync(
-        path.join(cwd, `playwright.config.${extension}`),
-        "utf8",
-      );
-    } catch {
-      continue;
+  const text = readToolConfig(cwd, "playwright.config");
+  if (text === undefined) return { testIdAttributes: [] };
+  const testDir = readKey(text, "testDir")
+    ?.replace(/^\.\//, "")
+    .replace(/\/$/, "");
+  return {
+    // A testDir of "." would make the whole repository a test directory
+    testDir:
+      testDir && testDir !== "." && !testDir.startsWith("..")
+        ? testDir
+        : undefined,
+    testIdAttributes: readTestIdAttributes(text),
+  };
+}
+
+/** The `specPattern` globs of cypress.config.*, for projects that keep specs elsewhere. */
+function readCypressSpecPatterns(cwd: string): string[] {
+  const text = readToolConfig(cwd, "cypress.config");
+  if (text === undefined) return [];
+  const globs: string[] = [];
+  for (const match of text.matchAll(
+    /\bspecPattern\s*:\s*(\[[^\]]*\]|(['"`])[^'"`\n]+\2)/g,
+  )) {
+    for (const quoted of match[1]!.matchAll(/(['"`])([^'"`\n]+)\1/g)) {
+      const glob = quoted[2]!.replace(/^\.\//, "");
+      if (!glob.startsWith("..") && !glob.includes("${")) globs.push(glob);
     }
-    const read = (key: string) =>
-      new RegExp(`\\b${key}\\s*:\\s*(['"\`])([^'"\`\\n]+)\\1`).exec(text)?.[2];
-    const testDir = read("testDir")?.replace(/^\.\//, "").replace(/\/$/, "");
-    return {
-      // A testDir of "." would make the whole repository a test directory
-      testDir:
-        testDir && testDir !== "." && !testDir.startsWith("..")
-          ? testDir
-          : undefined,
-      testIdAttribute: read("testIdAttribute"),
-    };
   }
-  return {};
+  return globs;
 }
 
 function readPackage(cwd: string): Record<string, unknown> | undefined {
@@ -346,8 +491,10 @@ export async function loadConfig(
       : [],
   );
   const detect = (presets: Preset[]) =>
-    presets.filter((preset) =>
-      preset.dependency.some((name) => dependencies.has(name)),
+    presets.filter(
+      (preset) =>
+        preset.dependency.some((name) => dependencies.has(name)) &&
+        (preset.requires ?? []).every((name) => dependencies.has(name)),
     );
   const testPresets = detect(TEST_PRESETS);
   const sourcePresets = detect(SOURCE_PRESETS);
@@ -359,21 +506,38 @@ export async function loadConfig(
     presets.map((preset) => preset.name).join(" + ") || "default";
 
   const playwright = testPresets.find((preset) => preset.name === "playwright");
-  const playwrightConfig = playwright ? readPlaywrightConfig(cwd) : {};
+  const playwrightConfig = playwright
+    ? readPlaywrightConfig(cwd)
+    : { testIdAttributes: [] };
   if (playwright && playwrightConfig.testDir) {
     testPresets[testPresets.indexOf(playwright)] = {
       ...playwright,
       globs: inDirs([playwrightConfig.testDir], SCRIPT),
     };
   }
+  const cypress = testPresets.find((preset) => preset.name === "cypress");
+  if (cypress && !config.tests) {
+    testPresets[testPresets.indexOf(cypress)] = {
+      ...cypress,
+      globs: [...cypress.globs, ...readCypressSpecPatterns(cwd)],
+    };
+  }
+  // Vitest's browser mode has the same setting, under `browser.locators`
+  const vitestAttributes = testPresets.some(
+    (preset) => preset.name === "vitest-browser",
+  )
+    ? readTestIdAttributes(
+        readToolConfig(cwd, "vitest.config") ??
+          readToolConfig(cwd, "vite.config"),
+      )
+    : [];
 
   const attributes = config.attributes ?? [
     ...new Set([
       ...DEFAULT_ATTRIBUTES,
-      // Playwright's `testIdAttribute` decides what getByTestId() selects on
-      ...(playwrightConfig.testIdAttribute
-        ? [playwrightConfig.testIdAttribute]
-        : []),
+      // `testIdAttribute` decides what getByTestId() selects on
+      ...playwrightConfig.testIdAttributes,
+      ...vitestAttributes,
     ]),
   ];
   if (

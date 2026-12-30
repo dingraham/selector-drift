@@ -20,10 +20,28 @@ declare namespace Cypress {
 declare module '@playwright/test' {
   export type Page = any
   export type Locator = any
-  export const test: (name: string, fn: (fixtures: { page: Page }) => Promise<void>) => void
+  interface TestType<Fixtures> {
+    (name: string, fn: (fixtures: Fixtures) => Promise<void>): void
+    extend<Added>(fixtures: {
+      [Name in keyof Added]: (
+        fixtures: Fixtures & Added,
+        use: (value: Added[Name]) => Promise<void>,
+      ) => Promise<void>
+    }): TestType<Fixtures & Added>
+  }
+  export const test: TestType<{ page: Page }>
   export const expect: (actual: unknown) => any
   export const defineConfig: (config: object) => object
+  export const devices: Record<string, object>
 }
+
+// Cypress's config helper
+declare module 'cypress' {
+  export const defineConfig: (config: object) => object
+}
+
+// Node, as far as the config files use it
+declare const process: { env: Record<string, string | undefined> }
 
 // React
 declare module 'react' {
@@ -44,6 +62,7 @@ declare namespace JSX {
 
 // Mocha hooks
 declare function before(fn: () => void | Promise<void>): void
+declare function beforeEach(fn: () => void | Promise<void>): void
 
 // Selenium
 declare module 'selenium-webdriver' {

@@ -592,6 +592,146 @@ describe("where source writes ids, classes and names", () => {
     ).toEqual([".absent"]);
   });
 
+  it("follows a class list kept under a name to where the file declares it", async () => {
+    expect(
+      await absent(
+        {
+          "src/Panel.vue": `
+            <script setup lang="ts">
+            const panelClasses = computed(() => ({
+              panel: true,
+              'panel--open': props.open,
+            }))
+            </script>
+            <template><div :class="panelClasses" /></template>
+          `,
+          "src/Legacy.vue": `
+            <template><div :class="rowClasses" /></template>
+            <script>
+            export default {
+              computed: {
+                rowClasses() {
+                  return ['row', { striped: this.striped }]
+                },
+              },
+            }
+            </script>
+          `,
+          "src/Chip.tsx": `
+            export function Chip({ tone }: Props) {
+              const chipClass = tone === 'warm'
+                ? 'chip chip-warm'
+                : 'chip chip-cool'
+              return <span className={chipClass} />
+            }
+          `,
+          "src/tabs.ts": `
+            @Component({ template: '<nav [ngClass]="tabClasses()"></nav>' })
+            export class Tabs {
+              readonly tabClasses = computed(() => ({ tabs: true, 'tabs-dense': this.dense() }))
+            }
+          `,
+        },
+        [
+          ".panel",
+          ".panel--open",
+          ".row",
+          ".striped",
+          ".chip-warm",
+          ".chip-cool",
+          ".tabs",
+          ".tabs-dense",
+          // A condition, not a class
+          ".warm",
+          // The name of the list is not a class either
+          ".panelClasses",
+        ],
+      ),
+    ).toEqual([".panelClasses", ".warm"]);
+  });
+
+  it("ember: handlebars inside and in place of the quotes", async () => {
+    expect(
+      await absent(
+        {
+          "src/sign-in.hbs": `
+            <form id="sign-in" class="card {{if @open "is-open" "is-closed"}}">
+              <input name="email" id={{concat "field-" @name}} />
+              <li id="row-{{@row.id}}" class={{if @selected "is-selected"}}></li>
+            </form>
+          `,
+        },
+        [
+          "#sign-in",
+          ".card",
+          ".is-open",
+          ".is-closed",
+          '[name="email"]',
+          "#field-email",
+          "#row-3",
+          ".is-selected",
+          "#absent",
+        ],
+      ),
+    ).toEqual(["#absent"]);
+  });
+
+  it("pug: the id and classes written onto the tag", async () => {
+    expect(
+      await absent(
+        {
+          "src/Login.vue": `
+            <template lang="pug">
+            form#login.card(:class="{ 'is-open': open }")
+              .field.field--wide
+                input#email(name="email" type="email")
+              button.btn.btn-primary(type="submit") Sign in
+            </template>
+          `,
+          "src/page.pug": `
+            main#page.layout
+              h1.title Welcome
+          `,
+        },
+        [
+          "#login",
+          ".card",
+          ".is-open",
+          ".field--wide",
+          "#email",
+          '[name="email"]',
+          ".btn-primary",
+          "#page",
+          ".layout",
+          ".title",
+          ".absent",
+        ],
+      ),
+    ).toEqual([".absent"]);
+  });
+
+  it("jquery's attr() and prop(), and an id in angular's host", async () => {
+    expect(
+      await absent(
+        {
+          "src/widget.js": `
+            $('<div>').attr('id', 'jq-id').prop('name', 'jq-name')
+            const user = users.find((u) => u.attr('role', 'admin'))
+          `,
+          "src/shell.ts": `
+            @Component({
+              selector: 'app-shell',
+              host: { id: 'shell', class: 'shell-host' },
+              template: '<ng-content />',
+            })
+            export class Shell {}
+          `,
+        },
+        ["#jq-id", '[name="jq-name"]', "#shell", ".shell-host", "#admin"],
+      ),
+    ).toEqual(["#admin"]);
+  });
+
   it("accepts loosely what a stylesheet or a class list elsewhere names", async () => {
     const source = {
       "src/App.vue": `<template><div :class="look" /></template>

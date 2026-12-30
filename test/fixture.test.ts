@@ -26,7 +26,15 @@ describe("cypress + vue fixture", () => {
       "cypress/e2e/login.cy.ts:12 login-pasword",
       "cypress/e2e/login.cy.ts:14 login-remember",
       "cypress/e2e/login.cy.ts:18 legacy-banner",
+      // Not only test attributes drift: a class, a field name and an id
+      "cypress/e2e/navigation.cy.ts:11 .nav-item--pinned",
+      'cypress/e2e/navigation.cy.ts:19 [name="scope"]',
+      "cypress/e2e/navigation.cy.ts:20 #search-results",
     ]);
+    // Text that is written nowhere is reported, but doesn't fail the check on its own
+    expect(
+      result.warnings.map((f) => `${f.file}:${f.line} ${f.kind} ${f.selector}`),
+    ).toEqual(['cypress/e2e/navigation.cy.ts:13 text "Sign up"']);
   });
 
   it("suggests the closest real attribute and where it lives", async () => {
@@ -45,7 +53,7 @@ describe("cypress + vue fixture", () => {
     const result = await check({ cwd: fixture, cache: false });
     expect(result.skipped.map((s) => s.code)).toEqual(["el(item.selector)"]);
     expect(result.vacuousPatterns).toEqual(["*-*"]);
-    expect(result.stats.matched).toEqual({ exact: 10, pattern: 6, loose: 1 });
+    expect(result.stats.matched).toEqual({ exact: 16, pattern: 6, loose: 1 });
   });
 
   it("strict mode rejects values that are not written on a test attribute", async () => {
@@ -60,7 +68,7 @@ describe("cypress + vue fixture", () => {
       verbose: true,
     });
     expect(report).toContain(
-      "8 selectors used in tests but not found in source",
+      "11 selectors used in tests but not found in source",
     );
     expect(report).toContain("cypress/e2e/login.cy.ts:8:5");
     expect(report).toContain(
@@ -74,7 +82,7 @@ describe("cypress + vue fixture", () => {
     try {
       expect(await main(["--cwd", fixture, "--no-cache", "--json"])).toBe(1);
       const output = JSON.parse(log.mock.calls[0]![0] as string);
-      expect(output.stats.missing).toBe(8);
+      expect(output.stats.missing).toBe(11);
       expect(output.missing[0]).toMatchObject({
         file: "cypress/e2e/dashboard.cy.ts",
         selector: "*-drawer",

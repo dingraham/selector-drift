@@ -141,6 +141,8 @@ const ANYWHERE = new Set([
   "prevSibling",
 ]);
 
+const UNTIL = new Set(["nextUntil", "prevUntil", "parentsUntil"]);
+
 /** ...except on these, where the same names take property paths. */
 const NOT_A_DOM_LIBRARY = new Set([
   "_",
@@ -230,6 +232,84 @@ function isPage(receiver: Node): boolean {
   }
   // TestCafe chains: t.click('#a').typeText('#b', 'text')
   return receiver?.type === "CallExpression" && rootOf(receiver) === "t";
+}
+
+/**
+ * Nightwatch's assertions, with the number of arguments each takes on `browser`, where the
+ * selector comes first: browser.assert.hasClass('#menu', 'open'). On an element there is one
+ * argument fewer and no selector: menu.assert.hasClass('open').
+ */
+const NIGHTWATCH_ASSERTIONS: Record<string, number> = {
+  visible: 1,
+  hidden: 1,
+  elementPresent: 1,
+  elementNotPresent: 1,
+  present: 1,
+  enabled: 1,
+  selected: 1,
+  hasDescendants: 1,
+  hasClass: 2,
+  cssClassPresent: 2,
+  cssClassNotPresent: 2,
+  hasAttribute: 2,
+  elementsCount: 2,
+  textContains: 2,
+  textEquals: 2,
+  textMatches: 2,
+  containsText: 2,
+  valueEquals: 2,
+  valueContains: 2,
+  value: 2,
+  attributeEquals: 3,
+  attributeContains: 3,
+  attributeMatches: 3,
+  cssProperty: 3,
+  domPropertyEquals: 3,
+  domPropertyContains: 3,
+  domPropertyMatches: 3,
+};
+const CLASS_ASSERTION = /^(?:hasClass|cssClassPresent)$/;
+
+const isNamed = (node: Node, names: RegExp) =>
+  node?.type === "MemberExpression" &&
+  !node.computed &&
+  names.test(node.property.name);
+
+/** `browser.assert` and `browser.verify`, or the `.not` of either. */
+function isAssertNamespace(receiver: Node): boolean {
+  const namespace = isNamed(receiver, /^not$/)
+    ? unwrap(receiver.object)
+    : receiver;
+  return isNamed(namespace, /^(?:assert|verify)$/);
+}
+
+/**
+ * The WebDriver locator strategies, for the calls that take one before the selector:
+ * browser.click('css selector', '#save'), browser.element('xpath', '//main').
+ */
+const STRATEGIES: Record<string, string | undefined> = {
+  "css selector": "s",
+  xpath: "x",
+  id: "i",
+  "class name": "c",
+  name: "a:name",
+  "link text": "t",
+  "partial link text": "t",
+  "tag name": undefined,
+};
+
+/** The selector of a call that may name its strategy first. */
+function located(args: Node[]): Query[] {
+  const strategy = stringValue(args[0]);
+  if (
+    args.length >= 2 &&
+    strategy !== undefined &&
+    Object.hasOwn(STRATEGIES, strategy)
+  ) {
+    const as = STRATEGIES[strategy];
+    return as ? [{ arg: args[1], as }] : [];
+  }
+  return [{ arg: args[0], as: "s" }];
 }
 
 /** Selenium's `By` and Protractor's `by`, in the spelling of each language binding. */
@@ -425,6 +505,19 @@ function classify(call: Node): Query[] {
   }
 
   // --- Assertions -----------------------------------------------------------
+  if (isAssertNamespace(receiver)) {
+    if (!Object.hasOwn(NIGHTWATCH_ASSERTIONS, name)) return [];
+    const onPage = args.length >= NIGHTWATCH_ASSERTIONS[name]!;
+    const queries: Query[] = onPage ? [{ arg: first, as: "s" }] : [];
+    const value = args[onPage ? 1 : 0];
+    // Asserting that a class is absent says nothing about where it is written
+    if (isNamed(receiver, /^not$/) || !value) return queries;
+    if (CLASS_ASSERTION.test(name)) queries.push({ arg: value, as: "c" });
+    if (name === "attributeEquals" && onPage) {
+      queries.push({ arg: args[2], as: "a", on: value });
+    }
+    return queries;
+  }
   if (Object.hasOwn(ASSERTIONS, name)) {
     if (isNegated(receiver)) return [];
     // toHaveClass('a', 'b') names several classes
@@ -470,8 +563,13 @@ function classify(call: Node): Query[] {
   }
   if (ANYWHERE.has(name)) {
     const root = rootOf(receiver);
-    return root !== undefined && NOT_A_DOM_LIBRARY.has(root)
-      ? []
+    if (root !== undefined && NOT_A_DOM_LIBRARY.has(root)) return [];
+    // jQuery's "until" traversals take the selector to stop at, then one to filter by
+    return UNTIL.has(name) && args.length >= 2
+      ? [
+          { arg: first, as: "s" },
+          { arg: args[1], as: "s" },
+        ]
       : [{ arg: first, as: "s" }];
   }
   if (ON_A_CHAIN.has(name)) {
@@ -483,9 +581,44 @@ function classify(call: Node): Query[] {
           { arg: first, as: "s" },
           { arg: args[1], as: "s" },
         ]
-      : [{ arg: first, as: "s" }];
+      : located(args);
+  }
+  // Nightwatch: browser.element('#menu'), browser.expect.element('#menu').to.be.visible
+  if (FIND_ELEMENT.test(name)) {
+    return isPage(receiver) || isNamed(receiver, /^expect$/)
+      ? located(args)
+      : [];
   }
   return [];
+}
+
+const FIND_ELEMENT = /^(?:element|elements|findElement|findElements)$/;
+
+const keyOf = (property: Node): string | undefined =>
+  property?.type === "Property" && !property.computed
+    ? (property.key.name ?? property.key.value)
+    : undefined;
+
+/**
+ * Selectors kept as data instead of passed to a call: `{ selector: '#menu' }`, and the
+ * `elements` of a Nightwatch page object, which may be plain strings.
+ */
+export function queryOfProperty(property: Node): Query | undefined {
+  const key = keyOf(property);
+  if (key === undefined || !property.value) return undefined;
+  const arg = property.value;
+  if (key === "selector") {
+    if (!canBeString(arg)) return undefined;
+    const strategy = property.parent?.properties?.find(
+      (sibling: Node) => keyOf(sibling) === "locateStrategy",
+    );
+    return { arg, as: stringValue(strategy?.value) === "xpath" ? "x" : "s" };
+  }
+  if (stringValue(arg) === undefined) return undefined;
+  // elements: { logo: '#logo' }, or the same inside an array
+  let owner = property.parent?.parent;
+  if (owner?.type === "ArrayExpression") owner = owner.parent;
+  return keyOf(owner) === "elements" ? { arg, as: "s" } : undefined;
 }
 
 /** The selectors, ids, class names and text this call passes to a test framework. */

@@ -146,7 +146,7 @@ const isStylesheet = (file: string) =>
 
 /** A test that renders markup of its own: a component test, or a page set from a string. */
 const INLINE_MARKUP =
-  /\b(?:render|mount|shallowMount|setContent)\s*\(|\btemplate\s*:|\bhtml`/;
+  /\b(?:render|mount|shallowMount|setContent)\s*\(|\btemplate\s*:|\bhtml`|\.innerHTML\s*=/;
 
 /** The page an app is mounted in. It sits outside the source directory as often as in it. */
 const ROOT_PAGES = [
@@ -219,7 +219,12 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
   const kindScan = (file: string): KindScan | undefined => {
     if (!scansKinds) return undefined;
     const style = isStylesheet(file);
-    return { options: kindOptions, style, markup: !style && !isScript(file) };
+    return {
+      options: kindOptions,
+      style,
+      markup: !style && !isScript(file),
+      pug: /\.(?:pug|jade)$/.test(file),
+    };
   };
 
   const { testEntries, sourceEntries, textEntries } = findFiles(config, {
