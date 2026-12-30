@@ -26,16 +26,23 @@ describe("selenium + angular fixture", () => {
       "test/login.spec.ts:9 login-submit-btn",
       "test/login.spec.ts:10 login-eror",
       "test/login.spec.ts:11 login-welcome",
+      // Not only test attributes drift: a class and a field name
+      "test/login.spec.ts:20 .form-hint",
+      'test/login.spec.ts:21 [name="remember"]',
     ]);
+    // Text that is written nowhere is reported, but doesn't fail the check on its own
+    expect(
+      result.warnings.map((f) => `${f.file}:${f.line} ${f.kind} ${f.selector}`),
+    ).toEqual(['test/login.spec.ts:22 text "Forgot password?"']);
     expect(
       result.missing.find((f) => f.selector === "login-eror")?.suggestion,
     ).toEqual({
       value: "login-error",
-      file: "src/app/login/login.component.html",
-      line: 5,
+      file: "src/app/login/login.html",
+      line: 8,
     });
     expect(result.skipped.map((s) => s.code)).toEqual(["byTest(label)"]);
-    expect(result.stats.matched).toEqual({ exact: 7, pattern: 4, loose: 1 });
+    expect(result.stats.matched).toEqual({ exact: 11, pattern: 4, loose: 1 });
   });
 });
 

@@ -159,7 +159,10 @@ const ROOT_PAGES = [
 /** Suggestions compare a selector with everything in source, so only so many are worked out. */
 const MAX_SUGGESTIONS = 200;
 
-const sameAnswers = (a: Record<string, unknown>, b: Record<string, unknown>) => {
+const sameAnswers = (
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+) => {
   const keys = Object.keys(a);
   return (
     keys.length === Object.keys(b).length &&
@@ -213,6 +216,7 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
     classes: kindOptions.classes,
     text: levels.text !== "off",
     loose: !config.strict,
+    nativeIds: config.dependencies.includes("detox"),
     attributes: new Map(kindOptions.names),
     named: new Map(config.attributes.map((name) => [name.toLowerCase(), ""])),
   };
@@ -472,7 +476,9 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
       tick,
     );
     textFound = search.lookup(
-      open.filter((item) => item.value[0] === TEXT).map((item) => bare(item.value)),
+      open
+        .filter((item) => item.value[0] === TEXT)
+        .map((item) => bare(item.value)),
     );
     // Written even when empty, so an answer that wasn't asked for again doesn't go stale
     if (!sameAnswers(stored, search.answers)) {
@@ -603,7 +609,12 @@ function findFiles(
       try {
         const stat = statSync(abs);
         if (stat.isFile()) {
-          sourceEntries.push({ rel, abs, mtime: stat.mtimeMs, size: stat.size });
+          sourceEntries.push({
+            rel,
+            abs,
+            mtime: stat.mtimeMs,
+            size: stat.size,
+          });
         }
       } catch {
         // No such page in this project

@@ -20,7 +20,7 @@ export interface Query {
   /**
    * What the argument is: "s" a selector, "x" an XPath, "i" an id, "c" class names,
    * "a:name" the value of that attribute, "t" text the page shows ("ti" when its case is
-   * unknown), "d" text the test types in.
+   * unknown), "d" text the test types in, "n" an id that is a test id in a native app.
    */
   as: string;
   /** When the attribute is named by another argument: `toHaveAttribute(name, value)`. */
@@ -99,6 +99,7 @@ function isNegated(node: Node): boolean {
 const BARE: Record<string, string> = {
   $: "s", // WebdriverIO, jQuery
   $$: "s",
+  jQuery: "s",
   $x: "x",
   Selector: "s", // TestCafe
   element: "s", // Nightwatch
@@ -133,6 +134,10 @@ const ANYWHERE = new Set([
   "nextUntil",
   "prevAll",
   "prevUntil",
+  // Vue Test Utils, which takes a component or a selector
+  "findComponent",
+  "findAllComponents",
+  "getComponent",
   // Vue Test Utils, TestCafe
   "findAll",
   "child",
@@ -495,6 +500,9 @@ function classify(call: Node): Query[] {
     receiver.type === "Identifier" &&
     (receiver.name === "By" || receiver.name === "by")
   ) {
+    // Detox shares Protractor's spelling, but its by.id() is the testID of a native view
+    if (receiver.name === "by" && name === "id")
+      return [{ arg: first, as: "n" }];
     return Object.hasOwn(BY, name) ? [{ arg: first, as: BY[name]! }] : [];
   }
   if (Object.hasOwn(DOM_VALUES, name)) {
@@ -593,6 +601,9 @@ function classify(call: Node): Query[] {
 }
 
 const FIND_ELEMENT = /^(?:element|elements|findElement|findElements)$/;
+/** The calls that take a Selenium locator. */
+const LOCATED =
+  /^(?:findElements?|elements?Located|locateWith|above|below|toLeftOf|toRightOf|near)$/;
 
 const keyOf = (property: Node): string | undefined =>
   property?.type === "Property" && !property.computed
@@ -613,6 +624,21 @@ export function queryOfProperty(property: Node): Query | undefined {
       (sibling: Node) => keyOf(sibling) === "locateStrategy",
     );
     return { arg, as: stringValue(strategy?.value) === "xpath" ? "x" : "s" };
+  }
+  // Selenium's locator written as an object: driver.findElement({ css: '#save' })
+  const call = property.parent?.parent;
+  if (
+    Object.hasOwn(BY, key) &&
+    call?.type === "CallExpression" &&
+    property.parent.properties.length === 1 &&
+    canBeString(arg)
+  ) {
+    const callee = unwrap(call.callee);
+    const name =
+      callee?.type === "MemberExpression" && !callee.computed
+        ? callee.property.name
+        : callee?.name;
+    if (LOCATED.test(name ?? "")) return { arg, as: BY[key]! };
   }
   if (stringValue(arg) === undefined) return undefined;
   // elements: { logo: '#logo' }, or the same inside an array

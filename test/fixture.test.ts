@@ -18,14 +18,14 @@ describe("cypress + vue fixture", () => {
     expect(
       result.missing.map((f) => `${f.file}:${f.line} ${f.selector}`),
     ).toEqual([
-      "cypress/e2e/dashboard.cy.ts:19 *-drawer",
-      "cypress/e2e/dashboard.cy.ts:25 status-archived",
-      "cypress/e2e/dashboard.cy.ts:31 tab-billing",
-      "cypress/e2e/dashboard.cy.ts:33 tab-profile",
-      "cypress/e2e/login.cy.ts:8 login-submit-btn",
-      "cypress/e2e/login.cy.ts:12 login-pasword",
-      "cypress/e2e/login.cy.ts:14 login-remember",
-      "cypress/e2e/login.cy.ts:18 legacy-banner",
+      "cypress/e2e/dashboard.cy.ts:23 *-drawer",
+      "cypress/e2e/dashboard.cy.ts:29 status-archived",
+      "cypress/e2e/dashboard.cy.ts:35 tab-billing",
+      "cypress/e2e/dashboard.cy.ts:37 tab-profile",
+      "cypress/e2e/login.cy.ts:12 login-submit-btn",
+      "cypress/e2e/login.cy.ts:16 login-pasword",
+      "cypress/e2e/login.cy.ts:18 login-remember",
+      "cypress/e2e/login.cy.ts:22 legacy-banner",
       // Not only test attributes drift: a class, a field name and an id
       "cypress/e2e/navigation.cy.ts:11 .nav-item--pinned",
       'cypress/e2e/navigation.cy.ts:19 [name="scope"]',
@@ -70,7 +70,7 @@ describe("cypress + vue fixture", () => {
     expect(report).toContain(
       "11 selectors used in tests but not found in source",
     );
-    expect(report).toContain("cypress/e2e/login.cy.ts:8:5");
+    expect(report).toContain("cypress/e2e/login.cy.ts:12:5");
     expect(report).toContain(
       'did you mean "login-submit-button"? (src/components/LoginForm.vue:9)',
     );

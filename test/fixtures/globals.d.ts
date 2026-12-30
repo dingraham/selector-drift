@@ -14,7 +14,9 @@ declare namespace Cypress {
   interface Timeoutable {
     timeout: number;
   }
+  interface Chainable<Subject = any> {}
 }
+interface JQuery<Element = HTMLElement> {}
 
 // Playwright
 declare module '@playwright/test' {
@@ -62,6 +64,7 @@ declare namespace JSX {
 
 // Mocha hooks
 declare function before(fn: () => void | Promise<void>): void
+declare function after(fn: () => void | Promise<void>): void
 declare function beforeEach(fn: () => void | Promise<void>): void
 
 // Selenium
@@ -75,6 +78,15 @@ declare module 'selenium-webdriver' {
 // Angular
 declare module '@angular/core' {
   export const Component: any
-  export const Input: any
-  export const HostBinding: any
+  export const input: {
+    <T>(initial: T): () => T
+    required<T>(): () => T
+  }
+  export const signal: <T>(initial: T) => { (): T; set(value: T): void }
+  export const inject: (token: unknown) => any
+}
+declare module '@angular/forms' {
+  export const FormBuilder: any
+  export const ReactiveFormsModule: any
+  export const Validators: any
 }

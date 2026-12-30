@@ -22,7 +22,9 @@ Done in 84ms (1,240 cached, 2 analysed)
 Rename a `data-test` attribute and nothing fails until the end-to-end suite runs. `selector-drift`
 reads your tests and your source and fails the commit that broke them.
 
-- **Zero config** for Cypress, Playwright, WebdriverIO and Selenium, against Vue, React and Angular
+- **Zero config** for Cypress, Playwright, WebdriverIO, Selenium and
+  [eight more](#usage), against Vue, React, Angular, Svelte and [others](#usage)
+- **Every kind of selector**: test attributes, ids, classes, `name` attributes and visible text
 - **Fast**: about 100 ms on 1,800 files, so it fits in a pre-commit hook
 - **Follows your helpers**: `el('save')`, page objects and custom commands, with no setup
 - **Actionable**: file, line and a "did you mean" for every finding
@@ -42,28 +44,45 @@ Requires Node.js 22 or later.
 npx selector-drift
 ```
 
-Your frameworks are detected from `package.json`, and these attributes are checked: `data-test`,
-`data-testid`, `data-test-id`, `data-cy`, `data-qa`.
+Your frameworks are detected from `package.json`. These test attributes are checked: `data-test`,
+`data-testid`, `data-test-id`, `data-cy`, `data-qa`, along with the `testIdAttribute` set in a
+Playwright or Vitest config. Ids, classes, `name` attributes and text are checked too: see
+[selector kinds](#selector-kinds).
 
 **Test frameworks**
 
-| Framework   | Test files                                                             |
-| ----------- | ---------------------------------------------------------------------- |
-| Cypress     | `cypress/`, `src/**/*.cy.*`                                            |
-| Playwright  | `testDir` from `playwright.config`, or `tests/`, `e2e/`, `playwright/` |
-| WebdriverIO | `test/`, `tests/`, `e2e/`                                              |
-| Selenium    | `test/`, `tests/`, `e2e/`                                              |
+| Framework           | Test files                                                             |
+| ------------------- | ---------------------------------------------------------------------- |
+| Cypress             | `cypress/`, `src/**/*.cy.*`, and `specPattern` from `cypress.config`   |
+| Playwright          | `testDir` from `playwright.config`, or `tests/`, `e2e/`, `playwright/` |
+| WebdriverIO         | `test/`, `tests/`, `e2e/`, `features/`                                 |
+| Selenium            | `test/`, `tests/`, `e2e/`                                              |
+| Puppeteer           | `test/`, `tests/`, `e2e/`, `__tests__/`                                |
+| TestCafe            | `test/`, `tests/`, `e2e/`, `testcafe/`                                 |
+| Nightwatch          | `test/`, `tests/`, `e2e/`, `nightwatch/`                               |
+| Detox               | `e2e/`                                                                 |
+| Testing Library     | `src/**/*.{test,spec}.*`, `__tests__/`, `test/`, `tests/`              |
+| Vue Test Utils      | same as Testing Library                                                |
+| Vitest browser mode | same as Testing Library                                                |
+| Angular `TestBed`   | `src/**/*.spec.ts`                                                     |
 
 **Frontends**
 
-| Framework | Source files                                        |
-| --------- | --------------------------------------------------- |
-| Vue       | `src/`                                              |
-| Nuxt      | `src/`, `app/`, `components/`, `pages/`, `layouts/` |
-| React     | `src/`                                              |
-| Next.js   | `src/`, `app/`, `components/`, `pages/`             |
-| Angular   | `src/`                                              |
+| Framework           | Source files                                        |
+| ------------------- | --------------------------------------------------- |
+| Vue                 | `src/`                                              |
+| Nuxt                | `src/`, `app/`, `components/`, `pages/`, `layouts/` |
+| React, Preact       | `src/`                                              |
+| Next.js             | `src/`, `app/`, `components/`, `pages/`             |
+| React Router, Remix | `app/`, `src/`                                      |
+| React Native, Expo  | `src/`, `app/`, `components/`, `screens/`, `App.*`  |
+| Angular             | `src/`                                              |
+| Svelte, SvelteKit   | `src/`                                              |
+| Solid, Qwik, Lit    | `src/`                                              |
+| Astro               | `src/`                                              |
+| Ember               | `app/`                                              |
 
+A project with several of these, such as Cypress and Playwright side by side, gets all of them.
 Files somewhere else? Set `tests` and `source` in the [configuration](#configuration).
 
 ### Pre-commit
@@ -98,12 +117,16 @@ whole project is checked every time; unchanged files come from a cache.
 
 ### In tests
 
-| Selector                | Example                                                    |
-| ----------------------- | ---------------------------------------------------------- |
-| CSS attribute selectors | `cy.get('[data-test="save"]')`, `$('[data-test^="row-"]')` |
-| XPath                   | `By.xpath('//*[@data-test="save"]')`                       |
-| Test-id queries         | `page.getByTestId('save')`, `findByTestId('save')`         |
-| Your own helpers        | `el('save')`, `cy.getBySel('save')`, `todoPage.item(3)`    |
+| Selector                | Example                                                              |
+| ----------------------- | -------------------------------------------------------------------- |
+| CSS attribute selectors | `cy.get('[data-test="save"]')`, `$('[data-test^="row-"]')`           |
+| XPath                   | `By.xpath('//*[@data-test="save"]')`                                 |
+| Test-id queries         | `page.getByTestId('save')`, `findByTestId('save')`                   |
+| Ids and classes         | `cy.get('#save')`, `page.locator('.menu.open')`, `By.id('save')`     |
+| `name` attributes       | `$('input[name="email"]')`, `By.name('email')`                       |
+| Text and labels         | `cy.contains('Sign in')`, `getByRole('button', { name: 'Sign in' })` |
+| Assertions              | `toHaveClass('open')`, `.should('have.attr', 'name', 'email')`       |
+| Your own helpers        | `el('save')`, `cy.getBySel('save')`, `todoPage.item(3)`              |
 
 Helpers need no setup. Any function that builds a selector from a parameter is recognised, whatever
 it is called:
@@ -131,8 +154,8 @@ counted as skipped; `--verbose` lists those.
 
 ### In source
 
-Attributes are read from Vue templates, JSX and Angular templates. Each selector is matched in
-three tiers:
+Attributes are read from Vue, Svelte, Astro, Ember and Angular templates, JSX, Lit templates and
+plain HTML. Each selector is matched in three tiers:
 
 | Tier    | Meaning                       | Example in source                                    |
 | ------- | ----------------------------- | ---------------------------------------------------- |
@@ -143,6 +166,42 @@ three tiers:
 The pattern tier is how shared components work: a `Card` that appends `-card` to the id it is given
 matches every `*-card` selector. The loose tier avoids failing on values that reach the attribute
 through props or shared constants; `--strict` turns it off.
+
+## Selector kinds
+
+Test attributes are the selectors least likely to drift, but few suites use nothing else. Every
+kind is checked, each at its own level:
+
+| Kind           | In reports       | Default | Found in source as                                     |
+| -------------- | ---------------- | ------- | ------------------------------------------------------ |
+| Test attribute | `save`           | `error` | `data-test="save"`                                     |
+| Id             | `#save`          | `error` | `id="save"`, `:id`, `[id]`, `<label for="save">`       |
+| Class          | `.menu`          | `error` | `class="menu"`, `className`, `:class`, `clsx('menu')`  |
+| `name`         | `[name="email"]` | `error` | `name="email"`, `:name`, `[name]`, `register('email')` |
+| Text           | `"Sign in"`      | `warn`  | The text itself, in a component or a translation file  |
+
+Angular's `formControlName` is checked like `name`, as `[formcontrolname="email"]`. `error` fails
+the check, `warn` reports without failing and `off` stops looking:
+
+```js
+export default defineConfig({
+  selectors: { class: "warn", text: "off" },
+});
+```
+
+**Ids and classes** are read wherever each framework writes them: static and bound attributes,
+class objects and arrays, `[class.open]`, `class:open`, `classList`, `clsx`/`cva`-style calls, and
+class lists kept in a variable of the same file. A class or id that only a stylesheet names is a
+loose match. So is one that a direct dependency styles or renders, such as `.ant-btn` or
+`.MuiButton-root`; no need to list those.
+
+**Text** is searched for across your source and translation files (`locales/`, `i18n/`,
+`messages/` and the like). It warns by default because text also comes from an API, and a warning
+there is not drift. Text a test types in, mocks or renders itself is left out, and so is text in an
+assertion such as `toHaveText()`.
+
+**Tags, states and positions** say nothing about your source and are skipped: `button`,
+`:first-child`, `[type="submit"]`, `[aria-expanded="true"]`.
 
 ## Unused attributes
 
@@ -176,9 +235,9 @@ To keep an attribute that no test selects, mark it:
 | --------------------- | --------------------------------------------------------------- |
 | `-c, --config <file>` | Config file. Default: `selector-drift.config.{mjs,js,cjs,json}` |
 | `--cwd <dir>`         | Project root. Default: current directory                        |
-| `--strict`            | Only accept values written on a test attribute                  |
+| `--strict`            | Only accept values written on an element, not strings elsewhere |
 | `--unused <mode>`     | `warn` (default), `error` or `off`                              |
-| `--verbose`           | List skipped selectors and unused attributes                    |
+| `--verbose`           | List skipped selectors, every warning and unused attributes     |
 | `--json`              | Print the result as JSON                                        |
 | `--no-cache`          | Analyse every file again                                        |
 | `--max-time <ms>`     | Give up after this long and exit 0                              |
@@ -206,16 +265,23 @@ export default defineConfig({
     format: (value) => value.trim().toLowerCase().replace(/\s+/g, "-"),
   },
 
+  // How hard to check each kind besides test attributes: "error", "warn" or "off"
+  selectors: { id: "error", class: "error", name: "error", text: "warn" },
+
   // Values rendered in ways the check can't see, such as by a third-party component
-  extraPatterns: ["datepicker-*"],
+  extraPatterns: ["datepicker-*", ".fc-*", "#portal-root"],
 
   // Selectors and attributes to leave alone
-  ignore: ["legacy-*"],
+  ignore: ["legacy-*", ".js-*", '[name="csrf"]', '"Loading*"'],
 
   strict: false,
   unused: "warn",
 });
 ```
+
+`extraPatterns` and `ignore` are written the way reports show a selector: `save` for a test
+attribute, `#save` for an id, `.menu` for a class, `[name="email"]` for a name and `"Sign in"` for
+text. `*` is a wildcard.
 
 Globs may point outside the project root (`../frontend/src/**`), for tests kept in a separate
 repository.
@@ -264,12 +330,14 @@ for (const finding of result.missing) {
 
 ## Troubleshooting
 
-| Symptom                                        | Fix                                                         |
-| ---------------------------------------------- | ----------------------------------------------------------- |
-| Fewer selectors found than you expect          | A helper was not detected. List it under `helpers`          |
-| A selector is reported, but the app renders it | Add it to `extraPatterns`, or use `selector-drift-ignore`   |
-| Many selectors are skipped                     | Their values only exist at runtime. `--verbose` shows where |
-| A unit test's selectors are reported           | It renders its own markup. Keep it out of `tests`           |
+| Symptom                                        | Fix                                                             |
+| ---------------------------------------------- | --------------------------------------------------------------- |
+| Fewer selectors found than you expect          | A helper was not detected. List it under `helpers`              |
+| A selector is reported, but the app renders it | Add it to `extraPatterns`, or use `selector-drift-ignore`       |
+| A class from a UI library is reported          | Install the library as a direct dependency, or `extraPatterns`  |
+| Text from an API is reported                   | It is a warning. Silence it with `ignore`, or `text: "off"`     |
+| Too much to fix at once                        | Set a kind to `"warn"` under `selectors`, then tighten it later |
+| Many selectors are skipped                     | Their values only exist at runtime. `--verbose` shows where     |
 
 ## Limitations
 
@@ -282,6 +350,13 @@ The check is static and tuned to never fail on a selector that exists, so it can
 - **Patterns with no static text are dropped**, such as `` `${a}-${b}` ``. `--verbose` lists them.
 - **All attributes share one pool.** `[data-cy="save"]` passes if `save` is rendered as `data-test`.
 - **A helper is only detected when the attribute name is written in its selector string.**
+- **Ids and classes are only read from calls known to take a selector**, since `#fff` and `.json`
+  are not selectors everywhere. A wrapper of your own is followed; a selector that is stored and
+  used some other way is not.
+- **Selectors are checked part by part.** `.menu .item` passes if both classes exist, wherever.
+- **Generated class names can't be matched**: CSS Modules, styled-components and the like. Select
+  those elements another way, or set `class: "off"`.
+- **Text is matched as written.** Text built from pieces, or formatted at runtime, is a warning.
 - **The unused list is advisory** when selectors were skipped.
 
 ## Contributing
@@ -293,8 +368,9 @@ npm run typecheck
 npm run bench     # cold and warm runs on a generated 1,800-file project
 ```
 
-Each supported combination has a fixture project with drift planted in it; the tests assert that
-exactly that drift is reported. To try a build against a real project:
+The fixture projects in `test/fixtures` are set up the way each framework recommends, with drift
+planted in them; the tests assert that exactly that drift is reported. `test/matrix.test.ts` runs
+every test framework against every frontend. To try a build against a real project:
 
 ```sh
 npm run build

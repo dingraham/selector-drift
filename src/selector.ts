@@ -27,6 +27,8 @@ export interface Wanted {
   text: boolean;
   /** Accept text whose spelling is only known loosely (`/sign in/i`). */
   loose: boolean;
+  /** The tests drive a native app, where `by.id()` is the test id and not a DOM id. */
+  nativeIds?: boolean;
   /** Lower-cased attribute name -> the prefix its values are stored under ("" = test id). */
   attributes: Map<string, string>;
   /**

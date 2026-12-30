@@ -49,11 +49,11 @@ describe("unused attributes in the fixtures", () => {
 
   it("selenium + angular", async () => {
     expect(await run("selenium-angular")).toEqual([
-      "src/app/dashboard/dashboard.component.html:5 status-inactive",
-      "src/app/dashboard/dashboard.component.ts:10 tab-settings",
-      "src/app/login/login.component.html:4 login-submit-button",
-      "src/app/login/login.component.html:5 login-error",
-      "src/app/shared/card.component.ts:8 *-card-title",
+      "src/app/dashboard/dashboard.html:7 status-inactive",
+      "src/app/dashboard/dashboard.ts:16 tab-settings",
+      "src/app/login/login.html:6 login-submit-button",
+      "src/app/login/login.html:8 login-error",
+      "src/app/shared/card.ts:8 *-card-title",
     ]);
   });
 });

@@ -4,7 +4,7 @@ import { TEST_IDS } from './testIds'
 
 test('adds a todo', async ({ page, todo }) => {
   await expect(todo.heading).toBeVisible()
-  await page.getByTestId('new-todo-form').waitFor()
+  await expect(page.getByTestId('new-todo-form')).toBeVisible()
   await todo.input.fill('milk')
   await page.getByTestId('add-todo').click()
   await page.getByTestId('add-todo-btn').click() // drift: renamed to add-todo

@@ -1,6 +1,0 @@
-<form data-test="login-form" (ngSubmit)="submit()">
-  <input data-test="login-email" type="email" />
-  <input data-test="login-password" type="password" />
-  <button data-test="login-submit-button">Sign in</button>
-  <p *ngIf="error" [attr.data-test]="'login-error'">{{ error }}</p>
-</form>

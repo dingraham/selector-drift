@@ -251,6 +251,11 @@ const TEST_PRESETS: Preset[] = [
     globs: COMPONENT_TESTS,
   },
   {
+    name: "detox",
+    dependency: ["detox"],
+    globs: inDirs(["e2e"], SCRIPT),
+  },
+  {
     // The specs `ng test` runs, which query the DOM through By.css() and querySelector()
     name: "angular-testbed",
     dependency: [
@@ -323,6 +328,15 @@ const SOURCE_PRESETS: Preset[] = [
     name: "react-router",
     dependency: ["@react-router/dev", "@remix-run/react"],
     globs: inDirs(["app", "src"], SCRIPT),
+  },
+  {
+    // Views carry a `testID`, which is read as a test attribute
+    name: "react-native",
+    dependency: ["react-native", "expo"],
+    globs: [
+      ...inDirs(["src", "app", "components", "screens"], SCRIPT),
+      `App.${SCRIPT}`,
+    ],
   },
   {
     name: "ember",

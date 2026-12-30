@@ -1,0 +1,17 @@
+<nav>
+  @for (tab of tabs; track tab.id) {
+    <a [attr.data-test]="tab.testId">{{ tab.id }}</a>
+  }
+</nav>
+<app-badge [attr.data-state]="active() ? 'on' : 'off'" />
+<span [attr.data-test]="active() ? 'status-active' : 'status-inactive'"></span>
+<app-card dataTest="revenue" title="Revenue" />
+@for (widget of widgets; track widget.id) {
+  <app-card [dataTest]="widget.id" [title]="widget.id" />
+}
+<ul>
+  @for (row of rows; track row.id) {
+    <li attr.data-test="row-{{ row.id }}">{{ row.id }}</li>
+  }
+</ul>
+<button type="button" [attr.data-test]="saveId">Save</button>

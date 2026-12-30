@@ -1,6 +1,10 @@
 import { SELECTORS, el } from "../support/selectors";
 
 describe("login", () => {
+  beforeEach(() => {
+    cy.visit("/login");
+  });
+
   it("signs in", () => {
     el("login-form").should("be.visible");
     el(SELECTORS.login.email).type("user@example.com");

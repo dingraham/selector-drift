@@ -5,6 +5,10 @@ const page = new DashboardPage();
 const tabSelector = (name: string) => `tab-${name}`;
 
 describe("dashboard", () => {
+  beforeEach(() => {
+    cy.visit("/dashboard");
+  });
+
   it("shows cards", () => {
     card("revenue").should("be.visible");
     page.widget("traffic").should("be.visible");

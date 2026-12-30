@@ -12,9 +12,9 @@ Usage
 Options
   -c, --config <file>   Config file (default: selector-drift.config.{mjs,js,cjs,json})
       --cwd <dir>       Project root (default: current directory)
-      --strict          Only accept values written on a test attribute
+      --strict          Only accept values written on an element, not strings elsewhere
       --unused <mode>   Test attributes no test selects: warn (default), error or off
-      --verbose         List skipped (fully dynamic) selectors and unused attributes
+      --verbose         List skipped (fully dynamic) selectors, every warning and unused attributes
       --json            Print the result as JSON
       --no-cache        Analyse every file again
       --max-time <ms>   Give up after this long and exit 0 (for pre-commit hooks)
@@ -23,7 +23,8 @@ Options
 
 Exit codes
   0  every selector was found (or --max-time ran out)
-  1  at least one selector is missing from source (or unused, with --unused error)
+  1  at least one selector is missing from source (or unused, with --unused error);
+     kinds set to "warn" in the config, as text is by default, never fail
   2  configuration or usage error`;
 
 /** Runs the CLI and returns the process exit code. */

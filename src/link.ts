@@ -155,6 +155,11 @@ export class UseResolver {
         return valueParts("id", text, this.want);
       case "c":
         return valueParts("class", text, this.want);
+      case "n":
+        if (!this.want.nativeIds) return valueParts("id", text, this.want);
+        return isPureWildcard(text)
+          ? { values: [], dynamic: true }
+          : { values: text ? [text] : [], dynamic: false };
       case "t":
         return textParts(text, this.want);
       case "ti":

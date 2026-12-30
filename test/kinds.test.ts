@@ -317,20 +317,23 @@ describe("ids, classes and names", () => {
 
   it("keeps kinds apart: a class does not satisfy an id or a test id", async () => {
     expect(
-      await missing({
-        "src/App.vue": `
+      await missing(
+        {
+          "src/App.vue": `
           <template>
             <div class="alpha" id="beta" data-test="gamma" :data-test="\`\${kind}-card\`" />
           </template>
         `,
-        "cypress/e2e/a.cy.ts": `
+          "cypress/e2e/a.cy.ts": `
           cy.get('#alpha')
           cy.get('.beta')
           cy.get('.gamma')
           cy.get('.user-card')
           cy.get('[data-test="alpha"]')
         `,
-      }, { strict: true }),
+        },
+        { strict: true },
+      ),
     ).toEqual(["#alpha", ".beta", ".gamma", ".user-card", "alpha"]);
   });
 });
@@ -858,7 +861,9 @@ describe("text", () => {
       true,
     );
     const report = formatReport(result);
-    expect(report).toContain("3 selectors not found in source (text: set to warn)");
+    expect(report).toContain(
+      "3 selectors not found in source (text: set to warn)",
+    );
     expect(report).toContain('text "Pay later"');
     expect(report).toContain("3 warnings");
   });
