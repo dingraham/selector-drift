@@ -1,4 +1,5 @@
 import type { SourceFacts } from "./extract-source.js";
+import { bare, isMarked, prefixOf } from "./kinds.js";
 import { WILD } from "./sym.js";
 
 export type Tier = "exact" | "pattern" | "loose";
@@ -42,6 +43,13 @@ const test = (pattern: Compiled, value: string) =>
  * both patterns have to line up.
  */
 export function patternsOverlap(a: string, b: string): boolean {
+  // A class pattern says nothing about ids or test ids
+  if (isMarked(a) || isMarked(b)) {
+    const prefix = prefixOf(a);
+    if (prefix !== prefixOf(b)) return false;
+    a = a.slice(prefix.length);
+    b = b.slice(prefix.length);
+  }
   const suffixA = a.slice(a.lastIndexOf(WILD) + 1);
   const suffixB = b.slice(b.lastIndexOf(WILD) + 1);
   if (suffixA && suffixB)
@@ -158,6 +166,15 @@ export class Corpus {
     }
     for (const value of facts.quiet) this.quiet.add(value);
     for (const pattern of facts.vacuous) this.vacuous.add(pattern);
+    if (facts.kinds) {
+      for (const value of facts.kinds) {
+        if (!value.includes(WILD)) {
+          if (!this.exact.has(value)) this.exact.set(value, { file, line: 0 });
+        } else if (!this.patterns.has(value)) {
+          this.patterns.set(value, compile(value));
+        }
+      }
+    }
     if (this.strict) return;
     for (const value of facts.loose) this.loose.add(value);
     for (const pattern of facts.loosePatterns) {
@@ -185,6 +202,8 @@ export class Corpus {
    * rendering `*-card`, the selector `revenue-card` uses both `*-card` and `revenue`.
    */
   unused(literals: Set<string>, wildcards: Set<string>): UnusedAttribute[] {
+    // Only test attributes exist for the tests' sake. An id or a class nobody selects is
+    // not unused: it is there for labels, styles and scripts.
     const composed = new Set<string>();
     const usedPatterns = new Set<string>();
     const index = this.patternIndex();
@@ -212,6 +231,7 @@ export class Corpus {
     const unused: UnusedAttribute[] = [];
     for (const [value, location] of this.exact) {
       if (location.file === "config" || this.quiet.has(value)) continue;
+      if (isMarked(value)) continue;
       if (literals.has(value) || composed.has(value)) continue;
       if (wildcardIndex.matching(value, () => true)) continue;
       unused.push({ value, ...location });
@@ -238,22 +258,43 @@ export class Corpus {
 
   private matchLiteral(selector: string): Tier | null {
     if (this.exact.has(selector)) return "exact";
-    if (this.patternIndex().matching(selector, () => true)) return "pattern";
+    const marked = isMarked(selector);
+    // A pattern that opens with a wildcard carries no kind in its static text, so `*-card`
+    // on a test attribute must be kept from matching the class `.user-card`
+    const sameKind = (pattern: string) => isMarked(pattern) === marked;
+    if (this.patternIndex().matching(selector, sameKind)) return "pattern";
     if (this.loose.has(selector)) return "loose";
     for (const pattern of this.loosePatterns.values())
       if (test(pattern, selector)) return "loose";
+    if (!marked) return null;
+    // Strings found anywhere in source carry no kind: an id or a class may be any of them
+    const plain = bare(selector);
+    if (this.loose.has(plain)) return "loose";
+    for (const [pattern, compiled] of this.loosePatterns) {
+      if (!isMarked(pattern) && test(compiled, plain)) return "loose";
+    }
     return null;
   }
 
   private matchPattern(selector: string): Tier | null {
     const compiled = compile(selector);
+    const marked = isMarked(selector);
     for (const value of this.exact.keys())
-      if (test(compiled, value)) return "pattern";
+      if (isMarked(value) === marked && test(compiled, value)) return "pattern";
     for (const pattern of this.patterns.keys())
       if (patternsOverlap(selector, pattern)) return "pattern";
     for (const value of this.loose) if (test(compiled, value)) return "loose";
     for (const pattern of this.loosePatterns.keys()) {
       if (patternsOverlap(selector, pattern)) return "loose";
+    }
+    if (!marked) return null;
+    const plain = bare(selector);
+    const plainCompiled = compile(plain);
+    for (const value of this.loose) {
+      if (!isMarked(value) && test(plainCompiled, value)) return "loose";
+    }
+    for (const pattern of this.loosePatterns.keys()) {
+      if (!isMarked(pattern) && patternsOverlap(plain, pattern)) return "loose";
     }
     return null;
   }
@@ -261,10 +302,14 @@ export class Corpus {
   /** The closest attribute value actually present in source, for "did you mean". */
   suggest(selector: string): { value: string; location: Location } | undefined {
     if (selector.includes(WILD)) return undefined;
-    const limit = Math.max(2, Math.floor(selector.length / 3));
+    const prefix = prefixOf(selector);
+    const marked = prefix !== "";
+    const limit = Math.max(2, Math.floor((selector.length - prefix.length) / 3));
     let best: { value: string; distance: number } | undefined;
     for (const candidate of this.exact.keys()) {
       if (Math.abs(candidate.length - selector.length) > limit) continue;
+      // Only something of the same kind is worth suggesting
+      if (marked ? !candidate.startsWith(prefix) : isMarked(candidate)) continue;
       const distance = editDistance(
         selector,
         candidate,

@@ -11,6 +11,8 @@
  */
 import { camelCase, namesPattern } from "./css.js";
 import { IGNORE_MARKER } from "./extract-tests.js";
+import { bare } from "./kinds.js";
+import { extractKinds, type KindOptions } from "./source-kinds.js";
 import { WILD, collapse, isPureWildcard } from "./sym.js";
 
 export interface SourceFacts {
@@ -24,6 +26,21 @@ export interface SourceFacts {
   vacuous: string[];
   loose: string[];
   loosePatterns: string[];
+  /**
+   * Ids, classes and named attributes on elements, each with its kind prefix; the ones with
+   * a wildcard are patterns. Kept apart from `exact` because there are many and their lines
+   * are never reported.
+   */
+  kinds?: string[];
+}
+
+/** What to read besides test attributes, and what sort of file this is. */
+export interface KindScan {
+  options: KindOptions;
+  /** A stylesheet: nothing in it is rendered, but it names the classes the app uses. */
+  style: boolean;
+  /** HTML or a template language, as opposed to a script. */
+  markup: boolean;
 }
 
 export interface SourceMatchers {
@@ -198,6 +215,7 @@ export function extractSource(
   makeEvaluator: EvaluatorFactory,
   /** Plain script file (not markup), where `name = 'value'` lines are class fields. */
   isScript = false,
+  kindScan?: KindScan,
 ): SourceFacts {
   const exact = new Map<string, number>();
   const patterns = new Map<string, number>();
@@ -206,6 +224,28 @@ export function extractSource(
   const vacuous = new Set<string>();
   const loose = new Set<string>();
   const loosePatterns = new Set<string>();
+  const kinds = new Set<string>();
+  const kindEmit = {
+    add(value: string) {
+      if (!value.includes(WILD) || hasAnchor(bare(value))) kinds.add(value);
+    },
+    loose(value: string) {
+      if (!value.includes(WILD)) loose.add(value);
+      else if (hasAnchor(bare(value))) loosePatterns.add(value);
+    },
+  };
+
+  if (kindScan?.style) {
+    extractKinds(text, kindScan.options, kindScan, () => [], kindEmit);
+    return {
+      exact: [],
+      patterns: [],
+      quiet: [],
+      vacuous: [],
+      loose: [...loose],
+      loosePatterns: [...loosePatterns],
+    };
+  }
 
   let lineStarts: number[] | undefined;
   const lineOf = (offset: number) => {
@@ -292,6 +332,9 @@ export function extractSource(
     else if (hasAnchor(pattern)) loosePatterns.add(pattern);
   }
 
+  if (kindScan)
+    extractKinds(text, kindScan.options, kindScan, evaluate, kindEmit);
+
   return {
     exact: [...exact],
     patterns: [...patterns],
@@ -299,5 +342,6 @@ export function extractSource(
     vacuous: [...vacuous],
     loose: [...loose],
     loosePatterns: [...loosePatterns],
+    ...(kinds.size && { kinds: [...kinds] }),
   };
 }

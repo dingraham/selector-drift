@@ -1,4 +1,4 @@
-import type { CheckResult } from "./check.js";
+import type { CheckResult, Finding } from "./check.js";
 
 export interface ReportOptions {
   verbose?: boolean;
@@ -7,6 +7,15 @@ export interface ReportOptions {
 
 const plural = (count: number, word: string) =>
   `${count.toLocaleString("en-US")} ${word}${count === 1 ? "" : "s"}`;
+
+/** How many warnings are listed without --verbose. */
+const WARNINGS_SHOWN = 10;
+
+/** What a finding says is missing: `"save"`, `"#save"`, `text "Sign in"`. */
+const named = (finding: Finding) =>
+  finding.kind === "text"
+    ? `text ${finding.selector}`
+    : `"${finding.selector}"`;
 
 export function formatReport(
   result: CheckResult,
@@ -39,12 +48,16 @@ export function formatReport(
       );
       lines.push(`    ${finding.code}`);
       lines.push(
-        `    ${red("→")} ${bold(`"${finding.selector}"`)} is not rendered by any source file`,
+        `    ${red("→")} ${bold(named(finding))} is not ${finding.kind === "text" ? "written in" : "rendered by"} any source file`,
       );
       if (finding.suggestion) {
-        const where = finding.suggestion.line
-          ? dim(` (${finding.suggestion.file}:${finding.suggestion.line})`)
-          : "";
+        const where = dim(
+          finding.suggestion.line
+            ? ` (${finding.suggestion.file}:${finding.suggestion.line})`
+            : finding.suggestion.file === "config"
+              ? ""
+              : ` (${finding.suggestion.file})`,
+        );
         lines.push(
           `      did you mean ${green(`"${finding.suggestion.value}"`)}?${where}`,
         );
@@ -53,7 +66,7 @@ export function formatReport(
     }
     lines.push(
       dim(
-        "  Renamed or removed the attribute? Update the test. Rendered in a way the check",
+        "  Renamed or removed in source? Update the test. Rendered in a way the check",
       ),
       dim(
         '  cannot see? Add it to "extraPatterns", or put // selector-drift-ignore above the line.',
@@ -69,9 +82,61 @@ export function formatReport(
       dim('  and check that "attributes" names the attribute you use.'),
       "",
     );
+  } else if (result.warnings.length) {
+    const unfound = new Set(
+      result.warnings.map((finding) => `${finding.kind} ${finding.selector}`),
+    ).size;
+    lines.push(
+      green(
+        `✔ ${(stats.selectors - unfound).toLocaleString("en-US")} of ${plural(stats.selectors, "selector")} found in source`,
+      ),
+      "",
+    );
   } else {
     lines.push(
       green(`✔ All ${plural(stats.selectors, "selector")} found in source`),
+      "",
+    );
+  }
+
+  if (result.warnings.length) {
+    const kinds = [...new Set(result.warnings.map((finding) => finding.kind))];
+    lines.push(
+      yellow(
+        `⚠ ${plural(result.warnings.length, "selector")} not found in source (${kinds.join(", ")}: set to warn)`,
+      ),
+      "",
+    );
+    const shown = options.verbose
+      ? result.warnings
+      : result.warnings.slice(0, WARNINGS_SHOWN);
+    const places = shown.map(
+      (finding) => `${finding.file}:${finding.line}:${finding.column}`,
+    );
+    const width = Math.min(
+      60,
+      Math.max(...places.map((place) => place.length)),
+    );
+    shown.forEach((finding, index) => {
+      lines.push(`  ${cyan(places[index]!.padEnd(width))}  ${named(finding)}`);
+    });
+    if (shown.length < result.warnings.length) {
+      lines.push(
+        dim(
+          `  ...and ${result.warnings.length - shown.length} more (--verbose to list)`,
+        ),
+      );
+    }
+    lines.push(
+      "",
+      dim(
+        kinds.includes("text")
+          ? "  Text can come from data as well as from markup, so these don't fail the check."
+          : "  These don't fail the check.",
+      ),
+      dim(
+        '  Under "selectors" in the config, "error" makes a kind fail and "off" stops looking.',
+      ),
       "",
     );
   }
@@ -142,7 +207,9 @@ export function formatReport(
     dim(
       `${matchedTotal.toLocaleString("en-US")} matched ` +
         `(${stats.matched.exact} exact, ${stats.matched.pattern} pattern, ${stats.matched.loose} loose)` +
-        ` · ${stats.missing} missing · ${stats.skipped} skipped` +
+        ` · ${stats.missing} missing` +
+        (stats.warnings ? ` · ${plural(stats.warnings, "warning")}` : "") +
+        ` · ${stats.skipped} skipped` +
         (stats.ignored ? ` · ${stats.ignored} ignored` : "") +
         (!options.verbose && stats.skipped ? " (--verbose to list)" : ""),
     ),

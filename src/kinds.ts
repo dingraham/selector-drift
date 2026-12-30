@@ -1,0 +1,144 @@
+/**
+ * Kinds of selector.
+ *
+ * A checked value is a plain string all the way through the pipeline, so it can be cached,
+ * compared and matched cheaply. Test-attribute values are stored as they are. Every other kind
+ * carries a one-character prefix from the Unicode private-use area (like `WILD`), which keeps
+ * the kinds apart without a second data structure: an id `save` never equals a test id `save`.
+ */
+import { WILD } from "./sym.js";
+
+/** Prefix of an element id: `#save`. */
+export const ID = "\uE001";
+/** Prefix of a class name: `.menu`. */
+export const CLASS = "\uE002";
+/** Brackets the name of any other attribute: `\uE003name\uE003email` is `[name="email"]`. */
+export const ATTR = "\uE003";
+/** Prefix of text a test looks for: a label, a placeholder, the words on a button. */
+export const TEXT = "\uE004";
+/** Prefix of text a test types in. Never checked: it marks text that is data, not markup. */
+export const DATA = "\uE005";
+
+export type Kind = "test-id" | "id" | "class" | "name" | "text";
+
+/** What happens when a selector of some kind isn't found. */
+export type Level = "error" | "warn" | "off";
+
+/** The kinds that can be switched: test ids are always checked. */
+export type Levels = Record<Exclude<Kind, "test-id">, Level>;
+
+export const DEFAULT_LEVELS: Levels = {
+  id: "error",
+  class: "error",
+  name: "error",
+  // Text is as often data as it is markup, so a miss is worth a look but not a failure
+  text: "warn",
+};
+
+/**
+ * The attributes checked by value under the "name" kind, in lower case. Angular's
+ * `formControlName` is a real attribute in the DOM, and tests select on it like on `name`.
+ */
+export const NAME_ATTRIBUTES = ["name", "formcontrolname"];
+
+/** Does the value carry a kind prefix, that is, is it anything but a test id? */
+export const isMarked = (value: string) => {
+  const code = value.charCodeAt(0);
+  return code >= 0xe001 && code <= 0xe005;
+};
+
+export function kindOf(value: string): Kind {
+  switch (value[0]) {
+    case ID:
+      return "id";
+    case CLASS:
+      return "class";
+    case ATTR:
+      return "name";
+    case TEXT:
+    case DATA:
+      return "text";
+    default:
+      return "test-id";
+  }
+}
+
+/** The kind prefix of a value: empty for a test id. */
+export function prefixOf(value: string): string {
+  switch (value[0]) {
+    case ID:
+    case CLASS:
+    case TEXT:
+    case DATA:
+      return value[0];
+    case ATTR:
+      return value.slice(0, value.indexOf(ATTR, 1) + 1);
+    default:
+      return "";
+  }
+}
+
+/** The value without its kind prefix. */
+export const bare = (value: string) => value.slice(prefixOf(value).length);
+
+/** For attribute values, the attribute's name. */
+export const attributeOf = (value: string) =>
+  value[0] === ATTR ? value.slice(1, value.indexOf(ATTR, 1)) : undefined;
+
+export const attributePrefix = (name: string) => ATTR + name + ATTR;
+
+/** How a value is written in reports and in config: `#save`, `.menu`, `[name="email"]`. */
+export function show(value: string): string {
+  const text = bare(value).replaceAll(WILD, "*");
+  switch (value[0]) {
+    case ID:
+      return `#${text}`;
+    case CLASS:
+      return `.${text}`;
+    case ATTR:
+      return `[${attributeOf(value)}="${text}"]`;
+    case TEXT:
+    case DATA:
+      return `"${text}"`;
+    default:
+      return text;
+  }
+}
+
+const CONFIG_ATTRIBUTE = /^\[\s*([\w:.-]+)\s*=\s*(["']?)(.*)\2\s*\]$/;
+const CONFIG_TEXT = /^"(.*)"$/s;
+
+/**
+ * Reads the notation `show` writes, as used by `extraPatterns`: `#app`, `.el-*`,
+ * `[name="email"]`, `"Sign in"`, or a bare test id. `*` is a wildcard.
+ */
+export function encode(text: string): string {
+  const attribute = CONFIG_ATTRIBUTE.exec(text);
+  const quoted = CONFIG_TEXT.exec(text);
+  const [prefix, value] = attribute
+    ? [attributePrefix(attribute[1]!.toLowerCase()), attribute[3]!]
+    : quoted
+      ? [TEXT, quoted[1]!]
+      : text[0] === "#"
+        ? [ID, text.slice(1)]
+        : text[0] === "."
+          ? [CLASS, text.slice(1)]
+          : ["", text];
+  return prefix + value.replaceAll("*", WILD);
+}
+
+/** A noun for messages: "id", "class", ... */
+export function describe(value: string): string {
+  switch (kindOf(value)) {
+    case "id":
+      return "id";
+    case "class":
+      return "class";
+    case "name":
+      return `${attributeOf(value)} attribute`;
+    case "text":
+      return "text";
+    default:
+      return "test id";
+  }
+}

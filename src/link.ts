@@ -4,6 +4,13 @@
  */
 import { extractAttrValues, type CssMatchers } from "./css.js";
 import type { Body, HelperDef, TestFacts } from "./extract-tests.js";
+import {
+  selectorParts,
+  textParts,
+  valueParts,
+  type Parts,
+  type Wanted,
+} from "./selector.js";
 import { Linker, WILD, type Ctx, type Transform } from "./sym.js";
 
 export interface ConfiguredHelper {
@@ -18,6 +25,17 @@ interface LocatedDef extends HelperDef {
 
 const MAX_HELPER_DEPTH = 12;
 
+/** With nothing wanted, calls that take a selector are passed over. */
+const NOTHING_WANTED: Wanted = {
+  ids: false,
+  classes: false,
+  text: false,
+  loose: false,
+  attributes: new Map(),
+  named: new Map(),
+};
+const NO_PARTS: Parts = { values: [], dynamic: false };
+
 export class UseResolver {
   private linker: Linker;
   private defs = new Map<string, LocatedDef[]>();
@@ -29,6 +47,7 @@ export class UseResolver {
     private css: CssMatchers,
     helpers: ConfiguredHelper[],
     transforms: Record<string, Transform>,
+    private want: Wanted = NOTHING_WANTED,
   ) {
     this.linker = new Linker(files, transforms);
     for (const helper of helpers) this.configured.set(helper.name, helper);
@@ -66,6 +85,21 @@ export class UseResolver {
         .strings(body.css, ctx, depth)
         .flatMap((css) => extractAttrValues(css, this.css));
     }
+    if ("q" in body) {
+      const names =
+        body.on === undefined
+          ? undefined
+          : this.linker.strings(body.on, ctx, depth);
+      const out: string[] = [];
+      let dynamic = false;
+      for (const text of this.linker.strings(body.q, ctx, depth)) {
+        const parts = this.read(body.as, text, names);
+        out.push(...parts.values);
+        dynamic ||= parts.dynamic;
+      }
+      // Nothing to check is not a use; something to check that is unknown is a skipped one
+      return out.length ? out : dynamic ? [WILD] : null;
+    }
 
     const configured = this.configured.get(body.h);
     if (configured) {
@@ -86,6 +120,40 @@ export class UseResolver {
       }
     }
     return resolved ? out : null;
+  }
+
+  /** Reads one argument of a selector-taking call, the way its `as` says to. */
+  private read(as: string, text: string, names: string[] | undefined): Parts {
+    switch (as) {
+      case "s":
+        return selectorParts(text, false, this.want);
+      case "x":
+        return selectorParts(text, true, this.want);
+      case "i":
+        return valueParts("id", text, this.want);
+      case "c":
+        return valueParts("class", text, this.want);
+      case "t":
+        return textParts(text, this.want);
+      case "ti":
+        // Only the loose tier compares text without regard to case
+        return this.want.loose ? textParts(text, this.want) : NO_PARTS;
+      case "a": {
+        const values: string[] = [];
+        let dynamic = false;
+        for (const name of names ?? []) {
+          if (name.includes(WILD)) continue;
+          const parts = valueParts(name, text, this.want);
+          values.push(...parts.values);
+          dynamic ||= parts.dynamic;
+        }
+        return { values, dynamic };
+      }
+      default:
+        return as.startsWith("a:")
+          ? valueParts(as.slice(2), text, this.want)
+          : NO_PARTS;
+    }
   }
 
   /** Helper definitions this call can refer to, erring on the side of "not a helper". */

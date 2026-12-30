@@ -29,10 +29,9 @@ describe("playwright + react fixture", () => {
     expect(
       result.missing.find((f) => f.selector === "add-todo-btn")?.suggestion,
     ).toEqual({ value: "add-todo", file: "src/App.tsx", line: 15 });
-    expect(result.skipped.map((s) => s.code)).toEqual([
-      "getByTestId(/todo-\\d+/)",
-    ]);
-    expect(result.stats.matched).toEqual({ exact: 6, pattern: 3, loose: 2 });
+    expect(result.skipped).toEqual([]);
+    // 6 test ids, and the text of `>> text=Clear`
+    expect(result.stats.matched).toEqual({ exact: 7, pattern: 4, loose: 2 });
   });
 });
 

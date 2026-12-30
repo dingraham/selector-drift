@@ -53,7 +53,7 @@ describe("xpath selectors", () => {
           By.xpath('//*[starts-with(@data-test, "gone-")]')
           By.xpath('//*[contains(@data-test,"nowhere")]')
           By.xpath('//*[@data-test]')
-          By.xpath('//*[@id="not-a-test-attribute"]')
+          By.xpath('//*[@role="not-a-checked-attribute"]')
           const cell = (name: string) => By.xpath(\`//td[@data-test="\${name}-cell"]\`)
           cell('gone')
         `,

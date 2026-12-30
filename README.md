@@ -125,6 +125,10 @@ Values are followed through constants, enums, objects, imports, ternaries and lo
 dynamic value such as ``el(`row-${id}`)`` is checked as `row-*`. A value only known at runtime is
 counted as skipped; `--verbose` lists those.
 
+> There are many ways to write tests. If yours uses a pattern that isn't picked up,
+> [open an issue](https://github.com/dingraham/selector-drift/issues) or
+> [contribute it](#contributing).
+
 ### In source
 
 Attributes are read from Vue templates, JSX and Angular templates. Each selector is matched in

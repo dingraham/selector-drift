@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { globBase } from "./files.js";
+import { DEFAULT_LEVELS, type Level, type Levels } from "./kinds.js";
 import type { ConfiguredHelper } from "./link.js";
 import type { Transform } from "./sym.js";
 
@@ -14,7 +16,7 @@ export interface Config {
   tests?: string[];
   /** Globs for frontend source files. Default: detected from package.json. */
   source?: string[];
-  /** Globs excluded from both tests and source. */
+  /** Globs excluded from both tests anad source. */
   exclude?: string[];
   /**
    * Functions whose argument is an attribute value, e.g. `'el'` for `el('save-button')`.
@@ -29,9 +31,22 @@ export interface Config {
    * the same function, so `el(format('Save Button'))` is checked as `save-button`.
    */
   transforms?: Record<string, Transform>;
-  /** Selectors to skip. `*` is a wildcard. */
+  /**
+   * What else to check besides test attributes, and how hard: ids (`#save`), classes
+   * (`.menu`), `name` attributes (`[name="email"]`) and text (`getByText('Sign in')`).
+   * Each is `"error"` (a miss fails the check), `"warn"` (a miss is reported) or `"off"`.
+   * Default: `{ id: "error", class: "error", name: "error", text: "warn" }`.
+   */
+  selectors?: Partial<Levels>;
+  /**
+   * Selectors to skip, written the way reports show them: `save-*`, `#app`, `.el-*`,
+   * `[name="csrf"]`, `"Loading*"`. `*` is a wildcard.
+   */
   ignore?: string[];
-  /** Attribute values or `*` patterns the app renders in ways the check can't see. */
+  /**
+   * Values or `*` patterns the app renders in ways the check can't see, in the same
+   * notation: `row-*`, `#portal-root`, `.fc-*`.
+   */
   extraPatterns?: string[];
   /** Only accept values found on a test attribute; ignore other strings in source. */
   strict?: boolean;
@@ -59,6 +74,13 @@ export interface ResolvedConfig {
   extraPatterns: string[];
   strict: boolean;
   unused: UnusedMode;
+  selectors: Levels;
+  /** Stylesheets beside the source files: they name the classes the app uses. */
+  styles: string[];
+  /** Files that hold text the app shows without being source: translations, fixtures. */
+  textFiles: string[];
+  /** Every package the project depends on directly. */
+  dependencies: string[];
   detected: { tests: string; source: string };
 }
 
@@ -103,7 +125,33 @@ const KNOWN_KEYS = new Set([
   "extraPatterns",
   "strict",
   "unused",
+  "selectors",
 ]);
+
+const LEVELS: Level[] = ["error", "warn", "off"];
+
+const STYLE_EXTENSIONS = "{css,scss,sass,less,styl,pcss}";
+/** Translations, content and fixtures: where text lives when it isn't in a component. */
+const TEXT_EXTENSIONS =
+  "{json,yml,yaml,po,properties,arb,ftl,md,mdx,html,htm,txt}";
+/** Where translation files usually sit when they aren't under the source directory. */
+const LOCALE_DIRS = [
+  "locales",
+  "locale",
+  "i18n",
+  "lang",
+  "langs",
+  "messages",
+  "translations",
+  "public/locales",
+  "static/locales",
+];
+
+/** The same directories as `globs`, for files with other extensions. */
+const beside = (globs: string[], extensions: string) =>
+  [...new Set(globs.map(globBase))].map(
+    (base) => `${base ? `${base}/` : ""}**/*.${extensions}`,
+  );
 
 interface Preset {
   name: string;
@@ -342,12 +390,37 @@ export async function loadConfig(
     throw new ConfigError('"unused" must be "off", "warn" or "error".');
   }
 
+  const selectors: Levels = { ...DEFAULT_LEVELS };
+  if (config.selectors !== undefined) {
+    if (typeof config.selectors !== "object" || config.selectors === null) {
+      throw new ConfigError(
+        '"selectors" must be an object such as { class: "off", text: "error" }.',
+      );
+    }
+    for (const [kind, level] of Object.entries(config.selectors)) {
+      if (!Object.hasOwn(DEFAULT_LEVELS, kind)) {
+        throw new ConfigError(
+          `Unknown selector kind "${kind}" in "selectors". Known kinds: ${Object.keys(DEFAULT_LEVELS).join(", ")}.`,
+        );
+      }
+      if (!LEVELS.includes(level)) {
+        throw new ConfigError(
+          `"selectors.${kind}" must be "error", "warn" or "off".`,
+        );
+      }
+      selectors[kind as keyof Levels] = level;
+    }
+  }
+
+  const tests = config.tests ?? union(testPresets) ?? FALLBACK_TESTS;
+  const source = config.source ?? union(sourcePresets) ?? FALLBACK_SOURCE;
+
   return {
     cwd,
     configFile,
     attributes,
-    tests: config.tests ?? union(testPresets) ?? FALLBACK_TESTS,
-    source: config.source ?? union(sourcePresets) ?? FALLBACK_SOURCE,
+    tests,
+    source,
     exclude: config.exclude ?? [],
     sourceExclude: SOURCE_EXCLUDE,
     helpers: [
@@ -364,6 +437,17 @@ export async function loadConfig(
     extraPatterns: config.extraPatterns ?? [],
     strict: config.strict ?? false,
     unused,
+    selectors,
+    styles: beside(source, STYLE_EXTENSIONS),
+    textFiles: [
+      ...beside(source, TEXT_EXTENSIONS),
+      // Fixtures a test feeds to the app are where the text it then looks for comes from
+      ...beside(tests, "json"),
+      ...LOCALE_DIRS.map(
+        (dir) => `${dir}/**/*.{json,yml,yaml,js,ts,po,properties,arb,ftl}`,
+      ),
+    ],
+    dependencies: [...dependencies],
     detected: {
       tests: config.tests ? "custom" : names(testPresets),
       source: config.source ? "custom" : names(sourcePresets),

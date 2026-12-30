@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { Cache } from "./cache.js";
@@ -14,6 +14,7 @@ import {
   extractSource,
   sourceMatchers,
   type EvaluatorFactory,
+  type KindScan,
   type SourceFacts,
 } from "./extract-source.js";
 import {
@@ -26,8 +27,22 @@ import {
 } from "./extract-tests.js";
 import { analyzeText, textMatchers } from "./extract-text.js";
 import { listFiles, matcher, type FileEntry } from "./files.js";
+import {
+  NAME_ATTRIBUTES,
+  TEXT,
+  attributePrefix,
+  bare,
+  encode,
+  isMarked,
+  kindOf,
+  show,
+  type Kind,
+  type Levels,
+} from "./kinds.js";
 import { UseResolver } from "./link.js";
 import { Corpus, type Tier, type UnusedAttribute } from "./match.js";
+import type { Wanted } from "./selector.js";
+import type { KindOptions } from "./source-kinds.js";
 import {
   DYN,
   Linker,
@@ -37,6 +52,8 @@ import {
   isPureWildcard,
   type Sym,
 } from "./sym.js";
+import { TextSearch, type TextAnswers } from "./text-search.js";
+import { Vendor, type VendorState } from "./vendor.js";
 
 export interface CheckOptions extends Config {
   /** Project root. Default: process.cwd(). */
@@ -58,14 +75,22 @@ export interface UseSite {
 }
 
 export interface Finding extends UseSite {
-  /** The attribute value the test asks for; `*` marks parts that are only known at runtime. */
+  /**
+   * What the test asks for; `*` marks parts that are only known at runtime. A test id is
+   * shown as it is, the other kinds the way a selector writes them: `#save`, `.menu`,
+   * `[name="email"]`, `"Sign in"`.
+   */
   selector: string;
+  kind: Kind;
+  /** `line` is 0 when only the file is known. */
   suggestion?: { value: string; file: string; line: number };
 }
 
 export interface CheckResult {
   ok: boolean;
   missing: Finding[];
+  /** Selectors of a kind set to "warn" that were not found. They don't fail the check. */
+  warnings: Finding[];
   /** Use sites whose selector is entirely dynamic, so nothing could be checked. */
   skipped: UseSite[];
   /** Attribute patterns in source that are too dynamic to match against, e.g. `*-*`. */
@@ -74,6 +99,8 @@ export interface CheckResult {
   unused: UnusedAttribute[];
   /** Whether unused attributes fail the check ("error"), are reported ("warn"), or neither. */
   unusedMode: UnusedMode;
+  /** How each kind of selector besides test attributes is treated. */
+  selectors: Levels;
   stats: {
     testFiles: number;
     sourceFiles: number;
@@ -83,6 +110,7 @@ export interface CheckResult {
     selectors: number;
     matched: Record<Tier, number>;
     missing: number;
+    warnings: number;
     skipped: number;
     ignored: number;
     unused: number;
@@ -113,6 +141,31 @@ interface Parser {
 }
 
 const isScript = (file: string) => /\.[cm]?[jt]sx?$/.test(file);
+const isStylesheet = (file: string) =>
+  /\.(?:css|scss|sass|less|styl|pcss)$/.test(file);
+
+/** A test that renders markup of its own: a component test, or a page set from a string. */
+const INLINE_MARKUP =
+  /\b(?:render|mount|shallowMount|setContent)\s*\(|\btemplate\s*:|\bhtml`/;
+
+/** The page an app is mounted in. It sits outside the source directory as often as in it. */
+const ROOT_PAGES = [
+  "index.html",
+  "public/index.html",
+  "src/index.html",
+  "src/app.html",
+];
+
+/** Suggestions compare a selector with everything in source, so only so many are worked out. */
+const MAX_SUGGESTIONS = 200;
+
+const sameAnswers = (a: Record<string, unknown>, b: Record<string, unknown>) => {
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => a[key] === b[key])
+  );
+};
 
 const languageOf = (file: string) =>
   /\.[cm]?ts$/.test(file) ? "ts" : file.endsWith(".tsx") ? "tsx" : "jsx";
@@ -143,7 +196,36 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
     }
   };
 
-  const { testEntries, sourceEntries } = findFiles(config);
+  // --- What is checked besides test attributes ------------------------------
+  const levels = config.selectors;
+  const kindOptions: KindOptions = {
+    ids: levels.id !== "off",
+    classes: levels.class !== "off",
+    names:
+      levels.name !== "off"
+        ? NAME_ATTRIBUTES.map((name) => [name, attributePrefix(name)])
+        : [],
+  };
+  const scansKinds =
+    kindOptions.ids || kindOptions.classes || kindOptions.names.length > 0;
+  const want: Wanted = {
+    ids: kindOptions.ids,
+    classes: kindOptions.classes,
+    text: levels.text !== "off",
+    loose: !config.strict,
+    attributes: new Map(kindOptions.names),
+    named: new Map(config.attributes.map((name) => [name.toLowerCase(), ""])),
+  };
+  const kindScan = (file: string): KindScan | undefined => {
+    if (!scansKinds) return undefined;
+    const style = isStylesheet(file);
+    return { options: kindOptions, style, markup: !style && !isScript(file) };
+  };
+
+  const { testEntries, sourceEntries, textEntries } = findFiles(config, {
+    styles: kindOptions.ids || kindOptions.classes,
+    text: want.text,
+  });
   const cache = Cache.open(
     cwd,
     VERSION,
@@ -152,6 +234,8 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
       ...config.attributes,
       "|",
       ...config.helpers.map((h) => `${h.name}:${h.arg}`),
+      "|",
+      `${levels.id !== "off"}${levels.class !== "off"}${levels.name !== "off"}${want.text}`,
     ],
     useCache,
   );
@@ -164,6 +248,40 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
       lang: languageOf(entry.rel),
     });
     return prepare(program, text);
+  };
+
+  // --- How source expressions are evaluated ---------------------------------
+  const matchers = sourceMatchers(config.attributes);
+  // Parsing is the expensive part, so lowered expressions are shared across files;
+  // evaluation is per file because it depends on that file's constants.
+  const lowered = new Map<string, Sym>();
+  const lowerSource = (expression: string): Sym => {
+    let sym = lowered.get(expression);
+    if (sym === undefined) {
+      try {
+        const { program } = parser!.parseSync(
+          "expression.tsx",
+          `(${expression})`,
+          { lang: "tsx" },
+        );
+        sym = lowerExpression(program);
+      } catch {
+        sym = DYN;
+      }
+      lowered.set(expression, sym);
+    }
+    return sym;
+  };
+  const makeEvaluator: EvaluatorFactory = (constants) => {
+    const decls: Record<string, Sym> = {};
+    for (const [name, values] of Object.entries(constants)) {
+      decls[name] = alt(values);
+    }
+    const linker = new Linker(
+      new Map([["", { imports: {}, stars: [], decls }]]),
+    );
+    return (expression) =>
+      linker.strings(lowerSource(expression), { file: "", env: null });
   };
 
   // --- Tests, phase A: per-file facts -------------------------------------
@@ -179,6 +297,29 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
         const file = await parse(entry);
         parsed.set(entry.rel, file);
         fileFacts = analyze(file, css);
+        if (INLINE_MARKUP.test(file.text)) {
+          // What the test renders itself is there to be selected, wherever the app is
+          const own = extractSource(
+            file.text,
+            matchers,
+            makeEvaluator,
+            false,
+            kindScan(entry.rel),
+          );
+          if (own.exact.length || own.patterns.length || own.kinds) {
+            fileFacts.own = {
+              exact: own.exact,
+              patterns: own.patterns,
+              // Never reported as unused: it is not the app's
+              quiet: [...own.exact, ...own.patterns].map(([value]) => value),
+              vacuous: [],
+              // Any string of a test is loosely "there", the selectors included
+              loose: [],
+              loosePatterns: [],
+              ...(own.kinds && { kinds: own.kinds }),
+            };
+          }
+        }
       } else {
         // Java, Python, C# and friends: read selectors straight from the text
         fileFacts = analyzeText(readFileSync(entry.abs, "utf8"), text);
@@ -189,7 +330,9 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
   }
 
   // --- Tests, phase B: calls to helpers, until no new helpers turn up -------
-  let resolver = new UseResolver(facts, css, config.helpers, config.transforms);
+  const newResolver = () =>
+    new UseResolver(facts, css, config.helpers, config.transforms, want);
+  let resolver = newResolver();
   for (let round = 0; round < 10; round++) {
     const names = resolver.helperNames();
     let foundHelpers = false;
@@ -214,80 +357,79 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
       if (found.wdefs.length) foundHelpers = true;
     }
     if (!foundHelpers) break;
-    resolver = new UseResolver(facts, css, config.helpers, config.transforms);
+    resolver = newResolver();
   }
   parsed.clear();
 
   // --- Source: what can the app render? ------------------------------------
   const corpus = new Corpus(config.strict);
-  const matchers = sourceMatchers(config.attributes);
-  // Parsing is the expensive part, so lowered expressions are shared across files;
-  // evaluation is per file because it depends on that file's constants.
-  const lowered = new Map<string, Sym>();
-  let sourceParser: Parser | undefined;
-  const lowerSource = (expression: string): Sym => {
-    let sym = lowered.get(expression);
-    if (sym === undefined) {
-      try {
-        const { program } = sourceParser!.parseSync(
-          "expression.tsx",
-          `(${expression})`,
-          { lang: "tsx" },
-        );
-        sym = lowerExpression(program);
-      } catch {
-        sym = DYN;
-      }
-      lowered.set(expression, sym);
-    }
-    return sym;
-  };
-  const makeEvaluator: EvaluatorFactory = (constants) => {
-    const decls: Record<string, Sym> = {};
-    for (const [name, values] of Object.entries(constants)) {
-      decls[name] = alt(values);
-    }
-    const linker = new Linker(
-      new Map([["", { imports: {}, stars: [], decls }]]),
-    );
-    return (expression) =>
-      linker.strings(lowerSource(expression), { file: "", env: null });
-  };
+  /** Files that are new or modified since the last run. */
+  const changed = new Set<string>();
   for (const entry of sourceEntries) {
     let fileFacts: SourceFacts | undefined = cache.getSource(entry);
     if (!fileFacts) {
       tick();
-      sourceParser ??= parser ??=
-        (await import("oxc-parser")) as unknown as Parser;
+      changed.add(entry.rel);
+      parser ??= (await import("oxc-parser")) as unknown as Parser;
       fileFacts = extractSource(
         readFileSync(entry.abs, "utf8"),
         matchers,
         makeEvaluator,
         /\.[cm]?[jt]s$/.test(entry.rel),
+        kindScan(entry.rel),
       );
       cache.setSource(entry, fileFacts);
     }
     corpus.add(entry.rel, fileFacts);
   }
+  for (const entry of textEntries) {
+    if (!cache.track(entry)) changed.add(entry.rel);
+  }
+  for (const [file, fileFacts] of facts) {
+    if (fileFacts.own) corpus.add(file, fileFacts.own);
+  }
   for (const pattern of config.extraPatterns)
-    corpus.addDeclared(pattern.replaceAll("*", WILD));
+    corpus.addDeclared(encode(pattern));
 
   // --- Match ----------------------------------------------------------------
   const ignored = config.ignore.map(globToSelectorRegex);
   const matched: Record<Tier, number> = { exact: 0, pattern: 0, loose: 0 };
   const missing: Finding[] = [];
+  const warnings: Finding[] = [];
   const skipped: UseSite[] = [];
   const distinct = new Set<string>();
-  // Everything tests ask for, whether or not it was found: the input to the unused check
+  // Every test id tests ask for, whether or not it was found: the input to the unused check
   const askedLiterals = new Set<string>();
   const askedWildcards = new Set<string>();
   let uses = 0;
   let ignoredCount = 0;
 
+  // Text a test types in, or holds as data, is text it supplies: the app's source won't
+  // have it, and doesn't need to
+  const typed = new Set<string>();
+  for (const fileFacts of facts.values()) {
+    for (const text of fileFacts.typed ?? []) typed.add(text);
+  }
+  const allTyped = `\n${[...typed].join("\n")}\n`;
+  const isSupplied = (value: string) => {
+    if (value[0] !== TEXT || !typed.size) return false;
+    const parts = bare(value)
+      .toLowerCase()
+      .split(WILD)
+      .map((part) => part.trim())
+      .filter((part) => part.length > 1);
+    return parts.length > 0 && parts.every((part) => allTyped.includes(part));
+  };
+
+  /** Not found in what the source files render: still to be looked for elsewhere. */
+  const open: { site: UseSite; value: string; shown: string }[] = [];
   for (const [file, fileFacts] of facts) {
     for (const use of [...fileFacts.uses, ...fileFacts.calls]) {
-      const values = resolver.resolve(use.b, file);
-      if (!values) continue; // a call that shares a helper's name but isn't one
+      const resolved = resolver.resolve(use.b, file);
+      // A call that shares a helper's name but isn't one, or that selects nothing checkable
+      if (!resolved) continue;
+      const values = resolved.filter((value) => !isSupplied(value));
+      if (resolved.length && !values.length) continue;
       uses++;
       const site: UseSite = { file, line: use.l, column: use.c, code: use.t };
       const checkable = values.filter((value) => !isPureWildcard(value));
@@ -296,29 +438,79 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
         continue;
       }
       for (const value of checkable) {
-        (value.includes(WILD) ? askedWildcards : askedLiterals).add(value);
-        const shown = display(value);
+        if (!isMarked(value)) {
+          (value.includes(WILD) ? askedWildcards : askedLiterals).add(value);
+        }
+        const shown = show(value);
         if (ignored.some((regex) => regex.test(shown))) {
           ignoredCount++;
           continue;
         }
         distinct.add(value);
         const tier = corpus.match(value);
-        if (tier) {
-          matched[tier]++;
-          continue;
-        }
-        const suggestion = corpus.suggest(value);
-        missing.push({
-          ...site,
-          selector: shown,
-          ...(suggestion && {
-            suggestion: { value: suggestion.value, ...suggestion.location },
-          }),
-        });
+        if (tier) matched[tier]++;
+        else open.push({ site, value, shown });
       }
     }
   }
+
+  // Text is searched for on demand: see text-search.ts
+  let textFound = new Map<string, Tier | null>();
+  if (want.text) {
+    const mode = config.strict ? "text:strict" : "text";
+    const stored = cache.extra<TextAnswers>(mode) ?? {};
+    const search = new TextSearch(
+      [...sourceEntries, ...textEntries],
+      changed,
+      stored,
+      !config.strict,
+      tick,
+    );
+    textFound = search.lookup(
+      open.filter((item) => item.value[0] === TEXT).map((item) => bare(item.value)),
+    );
+    // Written even when empty, so an answer that wasn't asked for again doesn't go stale
+    if (!sameAnswers(stored, search.answers)) {
+      cache.setExtra(mode, search.answers);
+    }
+  }
+  // Classes and ids the app's dependencies render: see vendor.ts
+  const vendor = config.strict
+    ? undefined
+    : new Vendor(cwd, config.dependencies, cache.extra<VendorState>("vendor"));
+
+  let suggestions = 0;
+  for (const { site, value, shown } of open) {
+    const kind = kindOf(value);
+    const tier =
+      kind === "text"
+        ? textFound.get(bare(value))
+        : vendor?.has(value)
+          ? "loose"
+          : null;
+    if (tier) {
+      matched[tier]++;
+      continue;
+    }
+    const suggestion =
+      kind !== "text" && suggestions++ < MAX_SUGGESTIONS
+        ? corpus.suggest(value)
+        : undefined;
+    const finding: Finding = {
+      ...site,
+      selector: shown,
+      kind,
+      ...(suggestion && {
+        suggestion: {
+          value: show(suggestion.value),
+          ...suggestion.location,
+        },
+      }),
+    };
+    if (kind !== "test-id" && levels[kind] === "warn") warnings.push(finding);
+    else missing.push(finding);
+  }
+  if (vendor?.dirty) cache.setExtra("vendor", vendor.state);
 
   const unused =
     config.unused === "off"
@@ -346,10 +538,12 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
     ok:
       missing.length === 0 && !(config.unused === "error" && unused.length > 0),
     missing: missing.sort(byPosition),
+    warnings: warnings.sort(byPosition),
     skipped: skipped.sort(byPosition),
     vacuousPatterns: [...corpus.vacuous].map(display).sort(),
     unused,
     unusedMode: config.unused,
+    selectors: levels,
     stats: {
       testFiles: testEntries.length,
       sourceFiles: sourceEntries.length,
@@ -357,6 +551,7 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
       selectors: distinct.size,
       matched,
       missing: missing.length,
+      warnings: warnings.length,
       skipped: skipped.length,
       ignored: ignoredCount,
       unused: unused.length,
@@ -369,20 +564,46 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
   };
 }
 
-function findFiles(config: ResolvedConfig) {
+function findFiles(
+  config: ResolvedConfig,
+  /** Whether stylesheets (for classes and ids) and text files are needed at all. */
+  also: { styles: boolean; text: boolean },
+) {
   const isTest = matcher(config.tests);
-  const isSource = matcher(config.source);
+  const sourceGlobs = also.styles
+    ? [...config.source, ...config.styles]
+    : config.source;
+  const isSource = matcher(sourceGlobs);
   const isSourceExcluded = matcher(config.sourceExclude);
+  const isExcluded = matcher(config.exclude);
   const testEntries: FileEntry[] = [];
   const sourceEntries: FileEntry[] = [];
+  /** Read only when a test looks for text: translations, content, fixtures. */
+  const textEntries: FileEntry[] = [];
   for (const entry of listFiles(
     config.cwd,
-    [...config.tests, ...config.source],
+    [...config.tests, ...sourceGlobs, ...(also.text ? config.textFiles : [])],
     config.exclude,
   )) {
     if (isTest(entry.rel)) testEntries.push(entry);
-    else if (isSource(entry.rel) && !isSourceExcluded(entry.rel))
-      sourceEntries.push(entry);
+    else if (!isSource(entry.rel)) textEntries.push(entry);
+    else if (!isSourceExcluded(entry.rel)) sourceEntries.push(entry);
+  }
+  if (also.styles && sourceEntries.length) {
+    // The page the app is mounted in holds its root element: #app, #root
+    const found = new Set(sourceEntries.map((entry) => entry.rel));
+    for (const rel of ROOT_PAGES) {
+      if (found.has(rel) || isExcluded(rel) || isTest(rel)) continue;
+      const abs = path.join(config.cwd, rel);
+      try {
+        const stat = statSync(abs);
+        if (stat.isFile()) {
+          sourceEntries.push({ rel, abs, mtime: stat.mtimeMs, size: stat.size });
+        }
+      } catch {
+        // No such page in this project
+      }
+    }
   }
   const hint = config.configFile
     ? `Check the globs in ${config.configFile}.`
@@ -397,5 +618,5 @@ function findFiles(config: ResolvedConfig) {
       `No source files found (looked for ${config.source.join(", ")}). ${hint}`,
     );
   }
-  return { testEntries, sourceEntries };
+  return { testEntries, sourceEntries, textEntries };
 }

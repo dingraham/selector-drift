@@ -13,7 +13,7 @@ import type { TestFacts } from "./extract-tests.js";
 import type { FileEntry } from "./files.js";
 
 /** Bump when the shape or meaning of cached facts changes. */
-const FORMAT = 5;
+const FORMAT = 6;
 
 interface Entry {
   m: number;
@@ -25,6 +25,8 @@ interface Entry {
 interface CacheFile {
   key: string;
   files: Record<string, Entry>;
+  /** Answers that belong to the project as a whole, by name. */
+  extras?: Record<string, unknown>;
 }
 
 /**
@@ -33,6 +35,7 @@ interface CacheFile {
  */
 export class Cache {
   private entries: Record<string, Entry> = {};
+  private extras: Record<string, unknown> = {};
   private seen = new Set<string>();
   private dirty = false;
   hits = 0;
@@ -59,7 +62,10 @@ export class Cache {
     const cache = new Cache(path.join(dir, `${id}.json`), key);
     try {
       const stored = JSON.parse(readFileSync(cache.file!, "utf8")) as CacheFile;
-      if (stored.key === key) cache.entries = stored.files;
+      if (stored.key === key) {
+        cache.entries = stored.files;
+        cache.extras = stored.extras ?? {};
+      }
     } catch {
       // No cache yet, or an unreadable one: start fresh
     }
@@ -99,6 +105,28 @@ export class Cache {
     this.dirty = true;
   }
 
+  /**
+   * Notes a file that is read on demand and has no facts of its own.
+   * Returns whether it is unchanged since the last run.
+   */
+  track(entry: FileEntry): boolean {
+    this.seen.add(entry.rel);
+    if (this.current(entry)) return true;
+    this.entries[entry.rel] = { m: entry.mtime, s: entry.size };
+    this.dirty = true;
+    return false;
+  }
+
+  /** A stored answer that isn't about one file: text lookups, dependency lookups. */
+  extra<T>(name: string): T | undefined {
+    return this.extras[name] as T | undefined;
+  }
+
+  setExtra(name: string, value: unknown) {
+    this.extras[name] = value;
+    this.dirty = true;
+  }
+
   /** Facts were updated in place (phase B results added to a cached entry). */
   touch() {
     this.dirty = true;
@@ -121,6 +149,7 @@ export class Cache {
         JSON.stringify({
           key: this.key,
           files: this.entries,
+          extras: this.extras,
         } satisfies CacheFile),
       );
       renameSync(temporary, this.file);

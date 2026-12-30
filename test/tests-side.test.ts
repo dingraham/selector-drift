@@ -262,6 +262,8 @@ describe("detecting helpers", () => {
   it("does not mistake unrelated functions for helpers", async () => {
     const result = await check({
       cache: false,
+      // Ids and classes are checked in their own right; here only test ids are looked at
+      selectors: { id: "off", class: "off" },
       cwd: project({
         ...SRC,
         "cypress/support/el.ts": EL,

@@ -8,10 +8,15 @@
  * from every file are known.
  */
 import type { CssMatchers } from "./css.js";
+import type { SourceFacts } from "./extract-source.js";
+import { queriesOf, startOf, worthKeeping } from "./sinks.js";
 import {
   DYN,
+  WILD,
   alt,
   cat,
+  collapse,
+  isPureWildcard,
   type ModuleFacts,
   type Param,
   type Sym,
@@ -20,9 +25,17 @@ import {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Node = any;
 
-/** What a use site asks for: a raw CSS string, or a call to a selector helper. */
+/**
+ * What a use site asks for: a string holding a test-attribute selector, an argument of a
+ * call that takes a selector, or a call to a selector helper.
+ */
 export type Body =
   | { css: Sym }
+  /**
+   * An argument of a selector-taking call. `as` says how to read it (see sinks.ts); `on` is
+   * the attribute it is a value of, when another argument names that.
+   */
+  | { q: Sym; as: string; on?: Sym }
   /** Values already known (read from a file we don't parse). */
   | { v: string[] }
   /** m: 0 = bare call `el()`, 1 = method call `page.el()`, 2 = Cypress chain `cy.el()` */
@@ -61,6 +74,13 @@ export interface TestFacts extends ModuleFacts {
   scanned: string[];
   calls: Use[];
   wdefs: HelperDef[];
+  /**
+   * Text this file puts into the page itself: what it types into fields, and what it also
+   * holds as data (a mocked response, the markup of a component test). In lower case.
+   */
+  typed?: string[];
+  /** What the file's own markup renders, for tests that mount components inline. */
+  own?: SourceFacts;
 }
 
 export interface Parsed {
@@ -230,10 +250,10 @@ function position(parsed: Parsed, offset: number): { l: number; c: number } {
   return { l: low + 1, c: offset - starts[low]! + 1 };
 }
 
-/** True when the node's line, or the line above it, carries a `selector-drift-ignore` comment. */
-function isIgnored(parsed: Parsed, node: Node): boolean {
+/** True when the line at `offset`, or the line above it, carries a `selector-drift-ignore` comment. */
+function isIgnored(parsed: Parsed, offset: number): boolean {
   if (!parsed.hasIgnores) return false;
-  const line = position(parsed, node.start).l;
+  const line = position(parsed, offset).l;
   const from = parsed.lineStarts[Math.max(0, line - 2)]!;
   const to = parsed.lineStarts[line] ?? parsed.text.length;
   return parsed.text.slice(from, to).includes(IGNORE_MARKER);
@@ -259,12 +279,62 @@ const newState = (): LowerState => ({ fns: new Set(), active: new Set() });
 
 const MAX_LOWER_DEPTH = 40;
 
+/**
+ * A regular expression as a wildcard pattern: `^row-\d+$` is `row-*`, `submit` is `*submit*`.
+ * Whatever isn't plain text becomes a wildcard, so the pattern never claims more than the
+ * expression does.
+ */
+export function regexToPattern(source: string): string {
+  let out = "";
+  const anchoredStart = source.startsWith("^");
+  const anchoredEnd = source.endsWith("$") && !source.endsWith("\\$");
+  const end = anchoredEnd ? source.length - 1 : source.length;
+  const skipTo = (from: number, open: string, close: string) => {
+    let depth = 0;
+    for (let i = from; i < end; i++) {
+      if (source[i] === "\\") i++;
+      else if (source[i] === open) depth++;
+      else if (source[i] === close && --depth === 0) return i;
+    }
+    return end;
+  };
+  for (let i = anchoredStart ? 1 : 0; i < end; i++) {
+    const ch = source[i]!;
+    if (ch === "\\") {
+      const next = source[++i] ?? "";
+      out += /[A-Za-z0-9]/.test(next) ? WILD : next; // \d, \w, \s... or an escaped sign
+    } else if (ch === "[") {
+      i = skipTo(i, "[", "]");
+      out += WILD;
+    } else if (ch === "(") {
+      i = skipTo(i, "(", ")");
+      out += WILD;
+    } else if (ch === "|") {
+      return WILD; // either side on its own: nothing certain
+    } else if (ch === "*" || ch === "+" || ch === "?" || ch === "{") {
+      if (ch === "{") i = skipTo(i, "{", "}");
+      out = out.slice(0, -1) + WILD; // the thing before it may repeat, or be missing
+    } else if (ch === "." || ch === "^" || ch === "$") {
+      out += WILD;
+    } else {
+      out += ch;
+    }
+  }
+  return collapse(
+    (anchoredStart ? "" : WILD) + out + (anchoredEnd ? "" : WILD),
+  );
+}
+
 function lower(node: Node, st: LowerState, depth: number): Sym {
   if (!node || depth > MAX_LOWER_DEPTH) return DYN;
   switch (node.type) {
     case "Literal":
       if (typeof node.value === "string") return node.value;
       if (typeof node.value === "number") return String(node.value);
+      // getByTestId(/^row-/): the pattern the expression stands for. Without case, no telling.
+      if (node.regex && !node.regex.flags.includes("i")) {
+        return regexToPattern(node.regex.pattern);
+      }
       return DYN;
     case "TemplateLiteral": {
       const parts: Sym[] = [];
@@ -735,7 +805,7 @@ function register(
   st: LowerState,
   sink: Sink,
 ) {
-  if (isIgnored(parsed, node)) return;
+  if (isIgnored(parsed, node.start) || isIgnored(parsed, start)) return;
   for (const fn of st.fns) {
     if (!isAncestor(fn, node)) continue;
     const identity = helperIdentity(fn);
@@ -883,6 +953,75 @@ function collectDeclarations(program: Node, facts: ModuleFacts) {
   }
 }
 
+const normalizeText = (text: string) => text.replace(/\s+/g, " ").trim();
+
+/** How often `needle` stands on its own in the file: as a whole string, or as the text of an element. */
+function standalone(text: string, needle: string): number {
+  let count = 0;
+  for (
+    let at = text.indexOf(needle);
+    at !== -1;
+    at = text.indexOf(needle, at + needle.length)
+  ) {
+    const before = text[at - 1] ?? "";
+    const after = text[at + needle.length] ?? "";
+    if ("'\"`>".includes(before) && "'\"`<".includes(after)) count++;
+  }
+  return count;
+}
+
+/**
+ * The arguments of calls that take a selector, an id, a class name or text (see sinks.ts).
+ * Test attributes are found wherever they are written; everything else is only read here.
+ */
+function collectQueries(parsed: Parsed, facts: TestFacts, sink: Sink) {
+  const typed = new Set<string>();
+  const lookups = new Map<string, number>();
+  for (const call of parsed.calls) {
+    if (!call.arguments.length) continue;
+    for (const query of queriesOf(call)) {
+      const st = newState();
+      const argument = unwrap(query.arg);
+      const sym =
+        query.as === "ti"
+          ? regexToPattern(argument.regex.pattern)
+          : lower(argument, st, 0);
+      if (query.as === "d") {
+        if (typeof sym !== "string") continue;
+        for (const part of sym.split(WILD)) {
+          const text = normalizeText(part).toLowerCase();
+          if (text.length > 1) typed.add(text);
+        }
+        continue;
+      }
+      if (typeof sym === "string") {
+        if (!sym || isPureWildcard(sym)) continue;
+        if ((query.as === "s" || query.as === "x") && !worthKeeping(sym)) {
+          continue;
+        }
+        if (query.as === "t" && !sym.includes(WILD)) {
+          lookups.set(sym, (lookups.get(sym) ?? 0) + 1);
+        }
+      } else if (sym.k === "dyn") {
+        continue;
+      }
+      const body: Body =
+        query.on === undefined
+          ? { q: sym, as: query.as }
+          : { q: sym, as: query.as, on: lower(unwrap(query.on), st, 0) };
+      register(parsed, call, startOf(call), body, st, sink);
+    }
+  }
+  // Text the file also holds somewhere else is text it supplies: a mocked response, the
+  // markup of a component test. It can't go missing from the app's source.
+  for (const [text, count] of lookups) {
+    if (standalone(parsed.text, text) > count) {
+      typed.add(normalizeText(text).toLowerCase());
+    }
+  }
+  if (typed.size) facts.typed = [...typed];
+}
+
 export function analyze(parsed: Parsed, css: CssMatchers): TestFacts {
   const facts: TestFacts = {
     imports: {},
@@ -912,6 +1051,7 @@ export function analyze(parsed: Parsed, css: CssMatchers): TestFacts {
 
   const hasCss = css.marker.test(parsed.text);
   const sink: Sink = { uses: facts.uses, defs: facts.defs };
+  collectQueries(parsed, facts, sink);
   const visit = (node: Node) => {
     if (
       (node.type === "MethodDefinition" ||

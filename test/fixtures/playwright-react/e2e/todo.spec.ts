@@ -11,7 +11,7 @@ test('adds a todo', async ({ page }) => {
   await expect(todo.item(1)).toBeVisible()
   await expect(page.getByTestId('status-done')).toHaveCount(0)
   await expect(page.getByTestId('status-archived')).toHaveCount(0) // no such status
-  await expect(page.getByTestId(/todo-\d+/)).toHaveCount(1) // a RegExp can't be checked
+  await expect(page.getByTestId(/todo-\d+/)).toHaveCount(1) // a RegExp is checked as the pattern *todo-*
 })
 
 test('filters and layout', async ({ page }) => {

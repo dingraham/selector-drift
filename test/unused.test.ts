@@ -43,7 +43,6 @@ describe("unused attributes in the fixtures", () => {
   it("playwright + react", async () => {
     expect(await run("playwright-react")).toEqual([
       "src/components/Filters.tsx:2 filter-all",
-      "src/components/TodoItem.tsx:4 todo-toggle",
       "src/components/TodoItem.tsx:5 status-pending",
     ]);
   });
