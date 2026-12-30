@@ -386,21 +386,15 @@ function located(args: Node[]): Query[] {
   return [{ arg: args[0], as: "s" }];
 }
 
-/** Selenium's `By` and Protractor's `by`, in the spelling of each language binding. */
+/** Selenium's `By` and Protractor's `by`. */
 const BY: Record<string, string> = {
   css: "s",
-  cssSelector: "s",
-  CssSelector: "s",
   cssContainingText: "s",
   deepCss: "s",
   xpath: "x",
-  XPath: "x",
   id: "i",
-  Id: "i",
   className: "c",
-  ClassName: "c",
   name: "a:name",
-  Name: "a:name",
 };
 
 const DOM_VALUES: Record<string, string> = {

@@ -42,7 +42,7 @@ const NAMED_XPATH =
   /@(data-test-[\w\uE000-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'))?/g;
 
 /** The value a selector on a name-carrying attribute stands for: see `NAMED` in kinds.ts. */
-export function namedValue(
+function namedValue(
   name: string,
   operator: string,
   value: string | undefined,

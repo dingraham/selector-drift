@@ -117,73 +117,32 @@ describe("webdriverio", () => {
 });
 
 describe("test files in other languages", () => {
-  const run = (files: Record<string, string>, options = {}) =>
-    check({
-      cache: false,
-      cwd: project({ "package.json": "{}", ...SRC, ...files }),
-      ...options,
-    });
+  const files = {
+    "package.json": "{}",
+    ...SRC,
+    "tests/test_login.py": `page.get_by_test_id("gone-py")`,
+    "tests/LoginTest.java": `driver.findElement(By.cssSelector("[data-test='gone-java']"));`,
+  };
 
-  it("reads selectors written out in Java", async () => {
-    const result = await run(
-      {
-        "e2e/src/test/java/LoginTest.java": [
-          "public class LoginTest {",
-          "  @Test void signsIn() {",
-          `    driver.findElement(By.cssSelector("[data-test='present']")).click();`,
-          `    driver.findElement(By.cssSelector("[data-test=\\"gone-escaped\\"]")).click();`,
-          `    driver.findElement(By.xpath("//*[@data-test='gone-xpath']"));`,
-          `    driver.findElements(By.cssSelector("[data-test^='row-']"));`,
-          `    driver.findElement(By.cssSelector(String.format("[data-test='gone-%s']", id)));`,
-          `    driver.findElement(By.cssSelector("[data-test='" + id + "']"));`,
-          `    // selector-drift-ignore`,
-          `    driver.findElement(By.cssSelector("[data-test='ignored']"));`,
-          `    page.getByTestId("gone-playwright");`,
-          "  }",
-          "}",
-        ].join("\n"),
-      },
-      { tests: ["e2e/**/*.java"] },
-    );
-    expect(result.missing.map((f) => `${f.line} ${f.selector}`)).toEqual([
-      "4 gone-escaped",
-      "5 gone-xpath",
-      "7 gone-*",
-      "11 gone-playwright",
-    ]);
-    // The concatenated selector can't be read, and says so
-    expect(result.skipped.map((s) => s.line)).toEqual([8]);
+  it("are not read", async () => {
+    const result = await check({
+      cache: false,
+      cwd: project({
+        ...files,
+        "tests/login.spec.ts": `await page.locator('[data-test="gone-ts"]').click()`,
+      }),
+      tests: ["tests/**"],
+    });
+    expect(result.stats.testFiles).toBe(1);
+    expect(result.missing.map((f) => f.selector)).toEqual(["gone-ts"]);
   });
 
-  it("reads selectors written out in Python and C#", async () => {
-    const result = await run(
-      {
-        "tests/test_login.py": [
-          "def test_login(driver, page):",
-          `    driver.find_element(By.CSS_SELECTOR, '[data-test="present"]')`,
-          `    driver.find_element(By.CSS_SELECTOR, "[data-test='gone-py']")`,
-          `    driver.find_element(By.CSS_SELECTOR, f"[data-test='{name}']")`,
-          `    driver.find_element(By.XPATH, f"//*[@data-test='gone-{name}-row']")`,
-          `    page.get_by_test_id("gone-pw-py")`,
-          `    by_test("gone-helper")`,
-        ].join("\n"),
-        "tests/LoginTests.cs": [
-          `driver.FindElement(By.CssSelector("[data-test='gone-cs']"));`,
-          `await page.GetByTestId("present").ClickAsync();`,
-          `await page.GetByTestId("gone-pw-cs").ClickAsync();`,
-        ].join("\n"),
-      },
-      { tests: ["tests/**/*.{py,cs}"], helpers: ["by_test"] },
+  it("are named as the reason when no other test is found", async () => {
+    await expect(
+      check({ cache: false, cwd: project(files), tests: ["tests/**"] }),
+    ).rejects.toThrow(
+      /No JavaScript or TypeScript test files found.*not supported.*selector-drift\/issues/,
     );
-    expect(result.missing.map((f) => f.selector).sort()).toEqual([
-      "gone-*-row",
-      "gone-cs",
-      "gone-helper",
-      "gone-pw-cs",
-      "gone-pw-py",
-      "gone-py",
-    ]);
-    expect(result.skipped).toHaveLength(1);
   });
 });
 

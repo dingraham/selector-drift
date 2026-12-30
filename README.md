@@ -49,7 +49,7 @@ It works the same for an id, a class, a `name` attribute or the label on a butto
   [Cypress](#cypress)
 - **Every other common stack**: Selenium, WebdriverIO, Testing Library and
   [the rest](#test-frameworks), against React, Vue, Angular and [the rest](#frontends), with tests
-  in JavaScript, TypeScript, [Java, Python, C# or Ruby](#tests-in-java-kotlin-python-c-and-ruby)
+  in JavaScript or TypeScript
 - **Every kind of selector**: [test attributes](#test-attributes),
   [ids and classes](#ids-and-classes), [`name` attributes](#name) and [visible text](#text)
 - **Fast**: about 100 ms on 1,800 files, so it fits in a [pre-commit hook](#pre-commit)
@@ -67,7 +67,7 @@ It works the same for an id, a class, a `name` attribute or the label on a butto
   [What it finds](#what-it-finds) · [Selector kinds](#selector-kinds) ·
   [Unused attributes](#unused-attributes)
 - **Reference**: [Command line](#command-line) · [Configuration](#configuration) ·
-  [Other languages](#tests-in-java-kotlin-python-c-and-ruby) · [API](#api)
+  [Other languages](#other-languages) · [API](#api)
 - **Help**: [Troubleshooting](#troubleshooting) · [Limitations](#limitations) ·
   [Contributing](#contributing)
 
@@ -158,9 +158,8 @@ cy.getBySel("login-submit").click(); // checked as "login-submit"
 ### Any other stack
 
 Selenium, WebdriverIO, Testing Library and the other [test frameworks](#test-frameworks) work the
-same way: install, run. So do projects with no `package.json`, such as a server-rendered app
-tested from [Java, Python, C# or Ruby](#tests-in-java-kotlin-python-c-and-ruby): see
-[Everything else](#everything-else) for where files are looked for.
+same way: install, run. A project whose `package.json` names none of them is searched in
+[the usual places](#everything-else).
 
 Files somewhere else? Set [`tests`](#tests) and [`source`](#source) in the
 [configuration](#configuration).
@@ -265,8 +264,8 @@ Detection reads `dependencies`, `devDependencies` and `peerDependencies`.
 | Angular `TestBed`   | `@angular/core` together with `karma`, `jasmine-core`, `@angular/build` or `@angular-devkit/build-angular`                             | `src/**/*.spec.ts`                                                                     |
 | Ember (QUnit)       | `ember-qunit`, `ember-mocha`, `@ember/test-helpers`                                                                                    | `tests/`, including `.gjs` and `.gts` files                                            |
 
-Tests written in [Java, Kotlin, Python, C# and Ruby](#tests-in-java-kotlin-python-c-and-ruby) are
-read too: Playwright, Selenium, Selenide and Capybara.
+Tests are read in JavaScript and TypeScript only. A suite in
+[another language](#other-languages) is not checked.
 
 ### Frontends
 
@@ -291,22 +290,10 @@ Files under these folders that are not app code are left out: tests (`*.spec.*`,
 ### Everything else
 
 When `package.json` names none of these, or there is no `package.json` at all, the usual places
-are searched instead. That covers a server-rendered app with a test suite in another language:
+are searched instead:
 
-- **Tests**: `cypress/`, `e2e/`, `tests/`, `test/`; for other languages also `spec/`, `features/`
-  and `src/test/`. Python tests are found beside what they test: any `tests/` folder, and any
-  `tests.py`, `test_*.py` or `*_test.py`
-- **Source**: `src/`, and the template folders `templates/` (Django, Flask, Symfony), `app/views/`
-  (Rails), `resources/views/` (Laravel), `Views/`, `Pages/` and `Components/` (ASP.NET, Blazor).
-  A `templates/` folder counts wherever it is, so each Django app and Flask blueprint has its own
-- **Form classes**: every `.py` file, and `.php` under `src/`, for
-  [the forms they declare](#forms-written-out-whole)
-
-Templates are read whatever they are written in: HTML, ERB, HAML, Slim, Jinja, Twig, Blade, Razor,
-JSP, Handlebars, EJS and Pug.
-
-Installed code is left out: a Python virtual environment, `site-packages/`, and a `vendor/` or
-`target/` folder at the root.
+- **Tests**: `cypress/`, `e2e/`, `tests/`, `test/`
+- **Source**: `src/`, including its HTML, Handlebars, EJS and Pug templates
 
 Files anywhere else are named with [`tests`](#tests) and [`source`](#source).
 
@@ -406,19 +393,17 @@ the way, such as lower-casing it, goes under [`transforms`](#transforms).
 
 Attributes are read wherever a framework lets you write them:
 
-| Written as         | Examples                                                                                                |
-| ------------------ | ------------------------------------------------------------------------------------------------------- |
-| Plain attributes   | `<button id="save" class="btn primary" name="save" data-test="save">`                                   |
-| JSX                | `data-testid={id}`, `className={clsx('menu', { open })}`, `htmlFor="email"`                             |
-| Bound attributes   | `:data-test`, `:class="{ open }"`, `[attr.data-test]`, `[class.open]`, `class:open`                     |
-| Objects            | `createElement('div', { id: 'main' })`, `<input {...field} />`, `v-bind="attrs"`                        |
-| The DOM            | `el.id = 'main'`, `classList.add('open')`, `setAttribute('data-test', 'save')`                          |
-| Form libraries     | `register('email')`, `formControlName="email"`                                                          |
-| Template shorthand | `form#login.card` in Pug, HAML and Slim                                                                 |
-| Server-side forms  | `f.text_field :email`, `{{ form.email }}`, `asp-for="Email"`: see [below](#server-side-form-helpers)    |
-| Form classes       | `email = forms.EmailField()`, `->add('email', EmailType::class)`: see [below](#forms-written-out-whole) |
-| Interpolation      | `id="row-{{ id }}"`, `id="row-{id}"`, ``:id="`row-${id}`"``: each checked as `row-*`                    |
-| Shared test ids    | `data-testid={TEST_IDS.save}` and `{...testId('save')}`, with either one imported from another file     |
+| Written as         | Examples                                                                                            |
+| ------------------ | --------------------------------------------------------------------------------------------------- |
+| Plain attributes   | `<button id="save" class="btn primary" name="save" data-test="save">`                               |
+| JSX                | `data-testid={id}`, `className={clsx('menu', { open })}`, `htmlFor="email"`                         |
+| Bound attributes   | `:data-test`, `:class="{ open }"`, `[attr.data-test]`, `[class.open]`, `class:open`                 |
+| Objects            | `createElement('div', { id: 'main' })`, `<input {...field} />`, `v-bind="attrs"`                    |
+| The DOM            | `el.id = 'main'`, `classList.add('open')`, `setAttribute('data-test', 'save')`                      |
+| Form libraries     | `register('email')`, `formControlName="email"`                                                      |
+| Template shorthand | `form#login.card` in Pug                                                                            |
+| Interpolation      | `id="row-{{ id }}"`, `id="row-{id}"`, ``:id="`row-${id}`"``: each checked as `row-*`                |
+| Shared test ids    | `data-testid={TEST_IDS.save}` and `{...testId('save')}`, with either one imported from another file |
 
 Markup inside a comment is not read.
 
@@ -472,16 +457,15 @@ Test attributes are always checked. To leave single selectors alone instead of a
 A custom attribute for `getByTestId()` is picked up from wherever you set it, and added to those
 five:
 
-| Set in                               | As                                                                         |
-| ------------------------------------ | -------------------------------------------------------------------------- |
-| `playwright.config`                  | [`use: { testIdAttribute: 'data-pw' }`][pw-testid]                         |
-| A Playwright setup file              | [`selectors.setTestIdAttribute('data-pw')`][pw-settestid]                  |
-| `conftest.py`                        | [`playwright.selectors.set_test_id_attribute("data-pw")`][pw-settestid-py] |
-| A Jest, Vitest or Cypress setup file | [`configure({ testIdAttribute: 'data-pw' })`][tl-configure]                |
-| `vitest.config` (browser mode)       | [`browser: { locators: { testIdAttribute: 'data-pw' } }`][vitest-testid]   |
+| Set in                               | As                                                                       |
+| ------------------------------------ | ------------------------------------------------------------------------ |
+| `playwright.config`                  | [`use: { testIdAttribute: 'data-pw' }`][pw-testid]                       |
+| A Playwright setup file              | [`selectors.setTestIdAttribute('data-pw')`][pw-settestid]                |
+| A Jest, Vitest or Cypress setup file | [`configure({ testIdAttribute: 'data-pw' })`][tl-configure]              |
+| `vitest.config` (browser mode)       | [`browser: { locators: { testIdAttribute: 'data-pw' } }`][vitest-testid] |
 
-A setup file is one your Jest, Vitest or Playwright config names, a file with `setup` or `conftest`
-in its name, or anything in `cypress/support/`.
+A setup file is one your Jest, Vitest or Playwright config names, a file with `setup` in its name,
+or anything in `cypress/support/`.
 
 Any other attribute goes under [`attributes`](#attributes).
 
@@ -695,100 +679,18 @@ on the attribute's line, or on a line of its own above the attribute or its tag.
 
 [↑ Back to contents](#contents)
 
-## Tests in Java, Kotlin, Python, C# and Ruby
+## Other languages
 
-JavaScript and TypeScript tests are parsed. Test files in other languages are read as text, which
-is enough for the calls that take a selector:
+Only JavaScript and TypeScript tests are read. A suite written in Java, Kotlin, Python, C# or Ruby
+is not checked, whichever library drives the browser: Selenium, Selenide, Capybara, or Playwright
+for Python, Java or .NET.
 
-| Library      | Read                                                                                        |
-| ------------ | ------------------------------------------------------------------------------------------- |
-| Playwright   | `locator("#save")`, `get_by_test_id("save")`, `GetByLabel("Email")`, `page.click("#save")`  |
-|              | `get_by_role("button", name="Sign in")`, `to_have_class("open")`, `has_text="Sign in"`      |
-| Selenium     | `By.id("save")`, `By.cssSelector(".menu")`, `By.xpath(…)`, `By.name`, `By.linkText`         |
-|              | In each binding's spelling: `By.Id("save")`, `(By.ID, "save")`, `find_element(id: 'save')`  |
-| Selenide     | `$("#save")`, `$$(".row")`, `$x("//main")`, `byText("Sign in")`, `cssClass("open")`         |
-| Capybara     | `find('#save')`, `within '.menu'`, `have_css('.open')`, `click_button 'Sign in'`, `fill_in` |
-| Any language | A selector in one string: `"[data-test='save']"`, `"//*[@data-test='save']"`                |
+The same goes for source. The [frontends](#frontends) listed are supported; an app rendered on the
+server by Rails, Django, Laravel, ASP.NET and the like is not, since the ids and names their form
+helpers write are not known.
 
-A project without a `package.json` needs no configuration when its files are in
-[the usual places](#everything-else). Otherwise point [`tests`](#tests) and [`source`](#source) at
-them:
-
-```js
-export default defineConfig({
-  tests: ["src/test/java/**/*.java"],
-  source: ["../frontend/src/**/*.{html,ts}"],
-});
-```
-
-What reading as text means:
-
-- **Plain names are only read in a browser test.** `byId("x")`, `hasClass("x")` and
-  `locator("x")` are ordinary names, and a unit test has a `Country.byName("France")` of its own.
-  They are read in a file that names Selenium, Selenide, Playwright, Appium or Capybara, which its
-  imports do, or that drives a `page`. Capybara needs no import, so its calls are also read in a
-  spec under `system/` or `features/`, or one that calls `visit`.
-- **A value filled in at runtime is checked by its static part.** `f"#row-{row_id}"`,
-  `$"#row-{id}"`, `"#row-$id"` and `"#row-" + id` are all checked as `#row-*`.
-- **Comments are not read**, so a selector in commented-out code is not checked. An
-  [ignore comment](#ignore-comments) goes on the selector's line, or alone on the line above.
-- **Helpers are not detected.** List yours under [`helpers`](#helpers), and `byTest("save")` is
-  read.
-- **Constants are not followed.** `By.id(SAVE_BUTTON)` is not read.
-- **A test attribute selector assembled from pieces** is counted as skipped.
-- **Languages not listed here** are still read for test attributes: point [`tests`](#tests) at the
-  files.
-
-### Server-side form helpers
-
-A form helper writes the id and the name of its field itself, so no template holds them. They are
-worked out from the helper:
-
-| Template             | Written as                      | Renders                                     |
-| -------------------- | ------------------------------- | ------------------------------------------- |
-| Rails                | `f.text_field :email`           | `id="user_email"`, `name="user[email]"`     |
-|                      | `text_field_tag :q`             | `id="q"`, `name="q"`                        |
-|                      | `form_for @user`                | `id="new_user"` or `id="edit_user_5"`       |
-| Django               | `{{ form.email }}`              | `id="id_email"`, `name="email"`             |
-| Flask (WTForms)      | `{{ form.email() }}`            | `id="email"`, `name="email"`                |
-| Symfony              | `{{ form_row(form.email) }}`    | `id="signup_email"`, `name="signup[email]"` |
-| ASP.NET              | `asp-for="Input.Email"`         | `id="Input_Email"`, `name="Input.Email"`    |
-|                      | `Html.TextBoxFor(m => m.Email)` | `id="Email"`, `name="Email"`                |
-| Laravel (Collective) | `Form::text('email')`           | `id="email"`, `name="email"`                |
-
-What a Rails or a Symfony form is a form of isn't known here, so that part is a wildcard:
-`#user_email` and `#account_email` both pass on `f.text_field :email`.
-
-### Forms written out whole
-
-`{{ form.as_p }}`, `{% crispy form %}` and `{{ form(form) }}` name no field in the template. The
-fields are read from where the form is declared:
-
-| Declared as                      | Written as                             | Renders                                     |
-| -------------------------------- | -------------------------------------- | ------------------------------------------- |
-| Django form                      | `email = forms.EmailField()`           | `id="id_email"`, `name="email"`             |
-| Django model form, view or admin | `fields = ["title", "body"]`           | `id="id_title"`, `name="title"`             |
-| Django model                     | `title = models.CharField()`           | The same, for `fields = "__all__"`          |
-| django-filter                    | `price = django_filters.RangeFilter()` | `id="id_price_0"`, `name="price_min"`       |
-| Flask (WTForms)                  | `email = StringField()`                | `id="email"`, `name="email"`                |
-| Symfony form type                | `->add('email', EmailType::class)`     | `id="signup_email"`, `name="signup[email]"` |
-
-Also read from the same files:
-
-- **What a widget puts on its element**: `attrs={"class": "wide", "id": "email"}`, and
-  `'attr' => ['class' => 'wide']` in Symfony.
-- **A crispy-forms helper**: `form_id`, `form_class`, `css_class`, `css_id` and
-  `Submit("save", "Save")`.
-- **A field added when the form is made**: `self.fields["captcha"] = ...`.
-- **A prefix or a formset**: `form-0-email` and `billing-email` pass on `email`.
-- **One element per choice**: `#id_plan_0` passes on a field given radio buttons or checkboxes.
-- **The forms Django and django-allauth bring**: sign in, sign up, password change and password
-  reset, when the project uses them. The admin's sign-in form is one of these.
-
-A model's fields are all taken to be rendered, whichever of them a form leaves out. A form that
-comes from any other package is not known: its ids are a loose match where they start the way
-Django starts them (`#id_email`), and its names are reported. List those under
-[`extraPatterns`](#extrapatterns).
+Need one of these? [Open an issue](https://github.com/dingraham/selector-drift/issues) that names
+the language and the library, and I'll look into it.
 
 [↑ Back to contents](#contents)
 
@@ -820,6 +722,7 @@ test file that could not be read has a `file`, `line` and `message`.
 | Symptom                                        | Fix                                                                                                    |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | No test files or source files found            | Set [`tests`](#tests) and [`source`](#source) to where yours are                                       |
+| No JavaScript or TypeScript test files found   | Your tests are in [another language](#other-languages), which is not supported                         |
 | Components from another package are reported   | The app's `package.json` doesn't list that package. Add it there, or set [`source`](#source)           |
 | Playwright tests are not found                 | Your `testDir` is computed or outside the project. Set [`tests`](#tests)                               |
 | Every `getByTestId()` value is reported        | Your test id attribute was not picked up. List it under [`attributes`](#attributes)                    |
@@ -856,11 +759,8 @@ The check is static and tuned to never fail on a selector that exists, so it can
 - **Generated class names can't be matched**: CSS Modules, styled-components and the like. Select
   those elements another way, or set `class: "off"` under [`selectors`](#selectors).
 - **Text is matched as written.** Text built from pieces, or formatted at runtime, is a warning.
-- **Tests in other languages are read as text**, so helpers and constants there are
-  [not followed](#tests-in-java-kotlin-python-c-and-ruby).
-- **A form from another package, written out whole, names no field.** Fields are
-  [read from your own form classes](#forms-written-out-whole), and from Django's and allauth's
-  sign-in forms. Any other package's are not known.
+- **Only JavaScript and TypeScript tests are read**, against the [frontends](#frontends) listed.
+  [Other languages](#other-languages) and server-rendered apps are not supported.
 - **The unused list is advisory** when selectors were skipped.
 
 [↑ Back to contents](#contents)
@@ -893,7 +793,6 @@ See [`--cwd`](#cli-cwd) and [`--verbose`](#cli-verbose).
 [pw-testdir]: https://playwright.dev/docs/api/class-testconfig#test-config-test-dir
 [pw-testid]: https://playwright.dev/docs/api/class-testoptions#test-options-test-id-attribute
 [pw-settestid]: https://playwright.dev/docs/api/class-selectors#selectors-set-test-id-attribute
-[pw-settestid-py]: https://playwright.dev/python/docs/api/class-selectors#selectors-set-test-id-attribute
 [pw-pom]: https://playwright.dev/docs/pom
 [pw-fixtures]: https://playwright.dev/docs/test-fixtures
 [cy-specpattern]: https://docs.cypress.io/app/references/configuration#e2e

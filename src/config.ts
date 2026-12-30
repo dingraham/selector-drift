@@ -124,9 +124,6 @@ const SOURCE_EXCLUDE = [
   "**/*.d.ts",
   "**/__tests__/**",
   "**/__mocks__/**",
-  // Python that is not the app: what changed a table, and what sets a test up
-  "**/migrations/*.py",
-  "**/conftest.py",
 ];
 
 /**
@@ -174,8 +171,6 @@ const LOCALE_DIRS = [
   "translations",
   "public/locales",
   "static/locales",
-  "config/locales",
-  "resources/lang",
 ];
 
 /** The same directories as `globs`, for files with other extensions. */
@@ -183,13 +178,6 @@ const beside = (globs: string[], extensions: string) =>
   [...new Set(globs.map(globBase))].map(
     (base) => `${base ? `${base}/` : ""}**/*.${extensions}`,
   );
-
-// The built-in globs that name a directory. Some of the fallback ones take in one kind of
-// file from anywhere in the project (every `.py`), and what lies beside those is the whole
-// project: its README, its lock files, its coverage report. None of that is the app's. Globs
-// of your own are taken as they are.
-const named = (globs: string[], own: boolean) =>
-  own ? globs : globs.filter((glob) => !glob.startsWith("**/"));
 
 interface Preset {
   name: string;
@@ -401,43 +389,17 @@ const SOURCE_PRESETS: Preset[] = [
   },
 ];
 
-/**
- * Where to look when `package.json` names no framework we know, which is also the case for a
- * project that isn't JavaScript at all.
- */
-const FALLBACK_TESTS = [
-  ...inDirs(["cypress", "e2e", "tests", "test"], SCRIPT),
-  // Suites in other languages: pytest, JUnit, NUnit, RSpec, Cucumber
-  ...inDirs(["e2e", "tests", "test", "spec", "features"], "{py,java,kt,cs,rb}"),
-  "src/test/**/*.{java,kt,groovy,scala}",
-  // Python keeps its tests beside what they test: a Django app has a `tests.py` or a
-  // `tests/` of its own
-  "**/tests/**/*.py",
-  "**/{tests,test_*,*_test}.py",
-];
+/** Where to look when `package.json` names no framework we know. */
+const FALLBACK_TESTS = inDirs(["cypress", "e2e", "tests", "test"], SCRIPT);
 const FALLBACK_SOURCE = [
-  `src/**/*.{vue,svelte,astro,html,htm,hbs,ejs,pug,jsp,${EXTENSIONS}}`,
-  // Pages rendered on the server: Django and Flask, Rails, Laravel, ASP.NET. A Django app
-  // and a Flask blueprint each have a `templates/` of their own
-  "**/templates/**/*.{html,htm,jinja,jinja2,j2,twig}",
-  "app/views/**/*.{erb,haml,slim,html}",
-  "resources/views/**/*.{php,html,twig}",
-  "Views/**/*.{cshtml,razor}",
-  "Pages/**/*.{cshtml,razor}",
-  "Components/**/*.razor",
-  // Where the fields of a form rendered whole are declared: Django and WTForms, Symfony
-  "**/*.py",
-  "src/**/*.php",
+  `src/**/*.{vue,svelte,astro,html,htm,hbs,ejs,pug,${EXTENSIONS}}`,
 ];
 
 /**
- * Query functions whose first argument is a test-id value: Playwright's `getByTestId` (in
- * each of its language bindings) and the Testing Library family. Always recognised.
+ * Query functions whose first argument is a test-id value: Playwright's `getByTestId` and
+ * the Testing Library family. Always recognised.
  */
 const BUILTIN_HELPERS = [
-  // Playwright for Python and .NET
-  "get_by_test_id",
-  "GetByTestId",
   "getByTestId",
   "getAllByTestId",
   "queryByTestId",
@@ -528,15 +490,15 @@ const SETUP_DIRS = [
   // Everything in Cypress's support folder is loaded before the specs
   "cypress/support",
 ];
-const SETUP_FILE = /setup|conftest/i;
+const SETUP_FILE = /setup/i;
 const SETUP_KEYS =
   /\b(?:setupFilesAfterEnv|setupFiles|globalSetup)['"]?\s*:\s*(\[[^\]]*\]|(['"`])[^'"`\n]+\2)/g;
 /**
  * Testing Library's `configure({ testIdAttribute: 'data-x' })`, and the call Playwright's
- * library API has for the same thing, in JavaScript and in Python.
+ * library API has for the same thing.
  */
 const DECLARED_ATTRIBUTE =
-  /\btestIdAttribute\s*:\s*(['"`])([\w:-]+)\1|\b(?:setTestIdAttribute|set_test_id_attribute)\(\s*(['"`])([\w:-]+)\3/g;
+  /\btestIdAttribute\s*:\s*(['"`])([\w:-]+)\1|\bsetTestIdAttribute\(\s*(['"`])([\w:-]+)\3/g;
 
 /**
  * Test-id attributes that are set by a call instead of in a config file. The call lives in a
@@ -568,7 +530,7 @@ function readSetupAttributes(
     }
     for (const name of names) {
       if (
-        /\.(?:[cm]?[jt]sx?|py)$/.test(name) &&
+        /\.[cm]?[jt]sx?$/.test(name) &&
         (dir === "cypress/support" || SETUP_FILE.test(name))
       ) {
         files.add(path.join(cwd, dir, name));
@@ -583,7 +545,7 @@ function readSetupAttributes(
     } catch {
       continue;
     }
-    if (!/testIdAttribute|test_id_attribute/i.test(text)) continue;
+    if (!/testIdAttribute/i.test(text)) continue;
     for (const match of text.matchAll(DECLARED_ATTRIBUTE)) {
       attributes.push(match[2] ?? match[4]!);
     }
@@ -815,11 +777,11 @@ export async function loadConfig(
     strict: config.strict ?? false,
     unused,
     selectors,
-    styles: beside(named(source, !!config.source), STYLE_EXTENSIONS),
+    styles: beside(source, STYLE_EXTENSIONS),
     textFiles: [
-      ...beside(named(source, !!config.source), TEXT_EXTENSIONS),
+      ...beside(source, TEXT_EXTENSIONS),
       // Fixtures a test feeds to the app are where the text it then looks for comes from
-      ...beside(named(tests, !!config.tests), "json"),
+      ...beside(tests, "json"),
       ...LOCALE_DIRS.map(
         (dir) => `${dir}/**/*.{json,yml,yaml,js,ts,po,properties,arb,ftl}`,
       ),

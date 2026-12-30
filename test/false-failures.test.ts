@@ -728,27 +728,6 @@ describe("attribute names in a test's selector", () => {
   });
 });
 
-describe("values filled in at runtime, in languages read as text", () => {
-  it("reads kotlin's and groovy's $name as unknown, not as text", async () => {
-    const result = await check({
-      cwd: project({
-        "package.json": "{}",
-        "src/index.html": `<ul><li data-test="row-1"></li></ul>`,
-        "e2e/RowTest.kt": [
-          "import org.openqa.selenium.By",
-          "driver.findElement(By.cssSelector(\"[data-test='row-$id']\"))",
-          "driver.findElement(By.cssSelector(\"[data-test='gone-${id}']\"))",
-        ].join("\n"),
-      }),
-      cache: false,
-      tests: ["e2e/RowTest.kt"],
-    });
-    expect(result.missing.map((finding) => finding.selector)).toEqual([
-      "gone-*",
-    ]);
-  });
-});
-
 describe("test attributes a component gets from elsewhere", () => {
   const react = JSON.stringify({
     dependencies: { react: "*", lit: "*" },

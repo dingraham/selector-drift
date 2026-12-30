@@ -1,11 +1,11 @@
 /**
  * Comments, blanked out.
  *
- * Markup that is commented out is not rendered, and a test that is commented out is not run:
- * neither may count. The files this is for are not parsed, so comments are found by their
- * delimiters, and only where that is safe: taking live code for a comment would hide what the
- * app does render, which is worse than reading a comment as code. So a string is never looked
- * into, and `//` only opens a comment where a line starts with it.
+ * Markup that is commented out is not rendered, and may not count. The files this is for are
+ * not parsed, so comments are found by their delimiters, and only where that is safe: taking
+ * live code for a comment would hide what the app does render, which is worse than reading a
+ * comment as code. So a string is never looked into, and `//` only opens a comment where a
+ * line starts with it.
  *
  * Every character of a comment becomes a space and line breaks stay, so offsets and line
  * numbers in the result are those of the original.
@@ -62,39 +62,5 @@ export function sourceWithoutComments(text: string, file: string): string {
       if (block !== undefined && block.includes("`")) return match;
       return blank(match);
     },
-  );
-}
-
-/** Strings as the languages below write them, tried before a comment can open. */
-const TRIPLE = `"""[\\s\\S]*?"""|'''[\\s\\S]*?'''`;
-const VERBATIM = `@"(?:[^"]|"")*"`;
-
-const TEXT_PATTERNS: Record<string, RegExp> = {
-  // Java, Kotlin, Groovy, Scala, C#: // and /* */
-  c: new RegExp(
-    `(${TRIPLE}|${VERBATIM}|${STRING})|/\\*[\\s\\S]*?\\*/|//[^\\n]*`,
-    "g",
-  ),
-  python: new RegExp(`(${TRIPLE}|${STRING})|#[^\\n]*`, "g"),
-  // `#{...}` only occurs inside a string, which is passed over whole
-  ruby: new RegExp(
-    `(${STRING})|^=begin\\b[\\s\\S]*?^=end\\b[^\\n]*|#[^\\n]*`,
-    "gm",
-  ),
-};
-
-/** A test file in a language that is read as text, without its comments. */
-export function textWithoutComments(
-  text: string,
-  language: "jvm" | "python" | "dotnet" | "ruby" | "other",
-): string {
-  // A language that is not known is left alone: its `//` may be the start of an XPath
-  if (language === "other") return text;
-  const regex =
-    TEXT_PATTERNS[
-      language === "python" || language === "ruby" ? language : "c"
-    ]!;
-  return text.replace(regex, (match, string?: string) =>
-    string === undefined ? blank(match) : match,
   );
 }

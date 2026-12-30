@@ -28,7 +28,6 @@ import {
   type Parsed,
   type TestFacts,
 } from "./extract-tests.js";
-import { analyzeText, textMatchers } from "./extract-text.js";
 import { listFiles, matcher, type FileEntry } from "./files.js";
 import {
   NAME_ATTRIBUTES,
@@ -171,6 +170,9 @@ interface Parser {
 const isScript = (file: string) => /\.[cm]?[jt]sx?$/.test(file);
 /** Ember's template-tag files: a script with `<template>` blocks in it. */
 const isTemplateTag = (file: string) => /\.g[jt]s$/.test(file);
+/** Test suites this does not read: only JavaScript and TypeScript tests are parsed. */
+const OTHER_LANGUAGE = /\.(?:py|java|kt|kts|groovy|scala|cs|rb|php|go|robot)$/;
+const ISSUES = "https://github.com/dingraham/selector-drift/issues";
 
 /** What a `<template>` follows when it is a value: `render(<template>`, `= <template>`. */
 const BEFORE_A_VALUE = /(?:[(=,:[?&|]|=>|\b(?:return|default|yield|await))$/;
@@ -317,12 +319,7 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
       options: kindOptions,
       style,
       markup: !style && !isScript(file),
-      pug: /\.(?:pug|jade|haml|slim)$/.test(file),
-      // A Blade template is a page, whatever its extension says
-      ...(file.endsWith(".py")
-        ? { forms: "python" }
-        : file.endsWith(".php") &&
-          !file.endsWith(".blade.php") && { forms: "php" }),
+      pug: /\.(?:pug|jade)$/.test(file),
     };
   };
 
@@ -334,7 +331,7 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
   cache = Cache.open(
     cwd,
     VERSION,
-    // Text-extracted files bake configured helpers into their facts
+    // What the facts of a file depend on besides the file itself
     [
       ...config.attributes,
       config.shorthand ? "data-test-*" : "",
@@ -403,11 +400,6 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
 
   // --- Tests, phase A: per-file facts -------------------------------------
   const css = cssMatchers(config.attributes, config.shorthand);
-  const text = textMatchers(
-    config.attributes,
-    config.helpers,
-    config.shorthand,
-  );
   const facts = new Map<string, TestFacts>();
   const parsed = new Map<string, Parsed>();
   const store = cache;
@@ -415,41 +407,32 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
     tick();
     let fileFacts = store.getTest(entry);
     if (!fileFacts) {
-      if (isScript(entry.rel) || isTemplateTag(entry.rel)) {
-        const file = await parse(entry);
-        parsed.set(entry.rel, file);
-        fileFacts = analyze(file, css);
-        if (INLINE_MARKUP.test(file.text)) {
-          // What the test renders itself is there to be selected, wherever the app is
-          const own = extractSource(
-            file.text,
-            matchers,
-            makeEvaluator,
-            false,
-            kindScan(entry.rel),
-            entry.rel,
-          );
-          if (own.exact.length || own.patterns.length || own.kinds) {
-            fileFacts.own = {
-              exact: own.exact,
-              patterns: own.patterns,
-              // Never reported as unused: it is not the app's
-              quiet: [...own.exact, ...own.patterns].map(([value]) => value),
-              vacuous: [],
-              // Any string of a test is loosely "there", the selectors included
-              loose: [],
-              loosePatterns: [],
-              ...(own.kinds && { kinds: own.kinds }),
-            };
-          }
-        }
-      } else {
-        // Java, Python, C# and friends: read selectors straight from the text
-        fileFacts = analyzeText(
-          readFileSync(entry.abs, "utf8"),
-          text,
+      const file = await parse(entry);
+      parsed.set(entry.rel, file);
+      fileFacts = analyze(file, css);
+      if (INLINE_MARKUP.test(file.text)) {
+        // What the test renders itself is there to be selected, wherever the app is
+        const own = extractSource(
+          file.text,
+          matchers,
+          makeEvaluator,
+          false,
+          kindScan(entry.rel),
           entry.rel,
         );
+        if (own.exact.length || own.patterns.length || own.kinds) {
+          fileFacts.own = {
+            exact: own.exact,
+            patterns: own.patterns,
+            // Never reported as unused: it is not the app's
+            quiet: [...own.exact, ...own.patterns].map(([value]) => value),
+            vacuous: [],
+            // Any string of a test is loosely "there", the selectors included
+            loose: [],
+            loosePatterns: [],
+            ...(own.kinds && { kinds: own.kinds }),
+          };
+        }
       }
       store.setTest(entry, fileFacts);
     }
@@ -885,14 +868,19 @@ function findFiles(
   const sourceEntries: FileEntry[] = [];
   /** Read only when a test looks for text: translations, content, fixtures. */
   const textEntries: FileEntry[] = [];
+  /** Files the test globs take in that are not JavaScript or TypeScript. */
+  let unread = 0;
   for (const entry of listFiles(
     config.cwd,
     [...config.tests, ...sourceGlobs, ...(also.text ? config.textFiles : [])],
     config.exclude,
   )) {
-    if (isTest(entry.rel) && !isTestExcluded(entry.rel)) {
+    const asTest = isTest(entry.rel) && !isTestExcluded(entry.rel);
+    // Tests are parsed as JavaScript or TypeScript: one in another language is not read
+    if (asTest && (isScript(entry.rel) || isTemplateTag(entry.rel))) {
       testEntries.push(entry);
-    } else if (!isSource(entry.rel)) textEntries.push(entry);
+    } else if (asTest && OTHER_LANGUAGE.test(entry.rel)) unread++;
+    else if (!isSource(entry.rel)) textEntries.push(entry);
     else if (!isSourceExcluded(entry.rel)) sourceEntries.push(entry);
   }
   if (also.styles && sourceEntries.length) {
@@ -923,7 +911,9 @@ function findFiles(
       : "Add a selector-drift.config.mjs to say where they live.";
   if (!testEntries.length) {
     throw new ConfigError(
-      `No test files found (looked for ${config.tests.join(", ")}). ${hint}`,
+      unread
+        ? `No JavaScript or TypeScript test files found (looked for ${config.tests.join(", ")}). Tests in other languages are not supported: ${ISSUES} is where to ask for one.`
+        : `No test files found (looked for ${config.tests.join(", ")}). ${hint}`,
     );
   }
   if (!sourceEntries.length) {
