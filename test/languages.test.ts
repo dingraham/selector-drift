@@ -293,6 +293,233 @@ describe("ids, classes, names and text in other languages", () => {
     ]);
   });
 
+  it("knows the ids and names a rails form helper writes", async () => {
+    const result = await check({
+      cache: false,
+      strict: true,
+      cwd: project({
+        "package.json": "{}",
+        "app/views/users/new.html.erb": [
+          "<%= form_for @user do |f| %>",
+          "  <%= f.label :email %>",
+          "  <%= f.text_field :email %>",
+          "  <%= f.radio_button :plan, 'pro' %>",
+          "  <%= f.check_box :role_ids %>",
+          "  <%= f.submit 'Sign up' %>",
+          "<% end %>",
+          "<%= text_field_tag :q %>",
+          "<%= check_box_tag 'filters[open]' %>",
+        ].join("\n"),
+        "spec/system/signup_spec.rb": [
+          "within('#new_user') do",
+          "  find('#user_email')",
+          "  find('input[name=\"user[email]\"]')",
+          "  find('#user_plan_pro')",
+          "  find('input[name=\"user[role_ids][]\"]')",
+          "end",
+          "find('form.new_user')",
+          "find('#q')",
+          "find('#filters_open')",
+          "find('input[name=\"filters[open]\"]')",
+          "find('#user_gone')",
+          "find('input[name=\"user[gone]\"]')",
+          "find('#edit_account_7')",
+        ].join("\n"),
+      }),
+    });
+    expect(result.missing.map((f) => `${f.line} ${f.selector}`)).toEqual([
+      "11 #user_gone",
+      '12 [name="user[gone]"]',
+      "13 #edit_account_7",
+    ]);
+  });
+
+  it("knows the ids and names a django, flask or symfony form field gets", async () => {
+    const result = await check({
+      cache: false,
+      strict: true,
+      cwd: project({
+        "package.json": "{}",
+        "templates/login.html": [
+          "<form method='post'>{% csrf_token %}",
+          "  {{ form.email.label_tag }} {{ form.email }}",
+          '  {% render_field login_form.password class="form-control" %}',
+          "  {{ form.non_field_errors }}",
+          "  <p>{{ user.nickname }}</p>",
+          "</form>",
+        ].join("\n"),
+        "templates/signup.html.twig": "{{ form_row(signupForm.company) }}",
+        "tests/test_login.py": [
+          "from selenium.webdriver.common.by import By",
+          'driver.find_element(By.ID, "id_email")',
+          'driver.find_element(By.NAME, "email")',
+          'driver.find_element(By.ID, "id_password")',
+          'driver.find_element(By.ID, "email")',
+          'driver.find_element(By.ID, "signup_company")',
+          'driver.find_element(By.NAME, "signup[company]")',
+          'driver.find_element(By.ID, "id_gone")',
+          'driver.find_element(By.ID, "id_nickname")',
+          'driver.find_element(By.ID, "id_non_field_errors")',
+        ].join("\n"),
+      }),
+    });
+    expect(result.missing.map((f) => `${f.line} ${f.selector}`)).toEqual([
+      "8 #id_gone",
+      "9 #id_nickname",
+      "10 #id_non_field_errors",
+    ]);
+  });
+
+  it("takes a form written out whole to have fields it cannot name", async () => {
+    const files = {
+      "package.json": "{}",
+      "templates/login.html": "<form method='post'>{{ form.as_p }}</form>",
+      "tests/test_login.py": [
+        "from selenium.webdriver.common.by import By",
+        'driver.find_element(By.ID, "id_email")',
+        'driver.find_element(By.ID, "gone-id")',
+      ].join("\n"),
+    };
+    const lines = async (strict: boolean) =>
+      (await check({ cache: false, strict, cwd: project(files) })).missing.map(
+        (f) => `${f.line} ${f.selector}`,
+      );
+    // Django starts the id of every field with `id_`: which fields there are, it can't see
+    expect(await lines(false)).toEqual(["3 #gone-id"]);
+    expect(await lines(true)).toEqual(["2 #id_email", "3 #gone-id"]);
+  });
+
+  it("knows the ids and names asp.net and laravel helpers write", async () => {
+    const result = await check({
+      cache: false,
+      strict: true,
+      cwd: project({
+        "package.json": "{}",
+        "Views/Account/Login.cshtml": [
+          '<input asp-for="Input.Email" class="form-control" />',
+          '<label asp-for="Password"></label>',
+          "@Html.TextBoxFor(m => m.Address.City)",
+          '@Html.CheckBox("RememberMe")',
+        ].join("\n"),
+        "resources/views/login.blade.php": "{!! Form::text('nickname') !!}",
+        "tests/LoginTests.cs": [
+          'driver.FindElement(By.Id("Input_Email"));',
+          'driver.FindElement(By.Name("Input.Email"));',
+          'driver.FindElement(By.Id("Password"));',
+          'driver.FindElement(By.Id("Address_City"));',
+          'driver.FindElement(By.Name("RememberMe"));',
+          'driver.FindElement(By.Name("nickname"));',
+          'driver.FindElement(By.Id("Input_Gone"));',
+        ].join("\n"),
+      }),
+    });
+    expect(result.missing.map((f) => `${f.line} ${f.selector}`)).toEqual([
+      "7 #Input_Gone",
+    ]);
+  });
+
+  it("leaves the plain names of a test that drives no browser alone", async () => {
+    const nothing = { missing: [], warnings: [] };
+    expect(
+      await run("src/test/java/com/example/OrderTest.java", [
+        "import static org.assertj.core.api.Assertions.assertThat;",
+        'assertThat(order).hasId("ORD-1");',
+        'Country country = Country.byName("France");',
+        'Locale locale = Locales.byId("en-GB");',
+        'Object service = registry.locator("com.example.Foo");',
+        'assertThat(node).hasClass("leaf");',
+        'String title = Titles.byText("Mr");',
+        'assertThat(element).hasAttribute("name", "root");',
+      ]),
+    ).toEqual(nothing);
+    expect(
+      await run("tests/test_models.py", [
+        'country = Country.by_name("France")',
+        'assert order.has_id("ORD-1")',
+        'assert widget.get_by_text("Mr")',
+      ]),
+    ).toEqual(nothing);
+    expect(
+      await run("tests/ModelTests.cs", [
+        'var country = Countries.ByName("France");',
+        'Assert.True(order.HasId("ORD-1"));',
+      ]),
+    ).toEqual(nothing);
+    expect(
+      await run("spec/models/user_spec.rb", [
+        "first('a.b')",
+        "all('x.y')",
+        "check 'Remember me'",
+        "choose 'Blue'",
+        "expect(list).to have_selector('li.item')",
+      ]),
+    ).toEqual(nothing);
+  });
+
+  it("knows a browser test by what it imports, calls or is filed under", async () => {
+    // Selenide, named by its import
+    expect(
+      await run("src/test/java/com/example/SaveTest.java", [
+        "import static com.codeborne.selenide.Selenide.*;",
+        '$(byId("gone-id")).click();',
+        '$("#present").shouldHave(cssClass("gone-class"));',
+      ]),
+    ).toEqual({ missing: ["2 #gone-id", "3 .gone-class"], warnings: [] });
+    // The page pytest hands to a test, and the driver a fixture hands over: no import
+    expect(
+      await run("tests/test_page.py", [
+        "def test_login(page):",
+        '    page.goto("/login")',
+        '    page.locator("#present").locator(".gone-chained").click()',
+        '    page.get_by_text("Gone text").click()',
+      ]),
+    ).toEqual({ missing: ["3 .gone-chained"], warnings: ['4 "Gone text"'] });
+    expect(
+      await run("tests/test_driver.py", [
+        "def test_login(driver):",
+        '    driver.find_element("id", "gone-id").click()',
+      ]),
+    ).toEqual({ missing: ["2 #gone-id"], warnings: [] });
+    // A page object that is only ever handed its page
+    expect(
+      await run("tests/pages/login.py", [
+        "class LoginPage:",
+        "    def __init__(self, page):",
+        '        self.save = page.click(".gone-clicked")',
+      ]),
+    ).toEqual({ missing: ["3 .gone-clicked"], warnings: [] });
+    // Capybara is required once for the suite: its specs are known by their folder or by visit
+    expect(
+      await run("spec/features/login_spec.rb", ["find('.gone-in-feature')"]),
+    ).toEqual({ missing: ["1 .gone-in-feature"], warnings: [] });
+    expect(
+      await run("spec/login_spec.rb", [
+        "visit '/login'",
+        "find('.gone-after-visit')",
+      ]),
+    ).toEqual({ missing: ["2 .gone-after-visit"], warnings: [] });
+  });
+
+  it("does not look for what is asserted to be absent", async () => {
+    expect(
+      await run("src/test/java/com/example/StateTest.java", [
+        "import static com.codeborne.selenide.Selenide.*;",
+        '$("#present").shouldNotHave(cssClass("disabled"));',
+        '$("#present").shouldNot(have(cssClass("hidden")));',
+        '$("#present").shouldNotBe(cssClass("busy"));',
+        '$("#present").shouldNotHave(text("Typed"), cssClass("stale"));',
+        '$("#present").shouldHave(not(cssClass("loading")));',
+        'assertThat(page.locator("#present")).not().hasAttribute("name", "x");',
+        'assertThat(page.locator("#present")).not().hasClass("y");',
+        '$("#present").shouldHave(cssClass("really-gone"));',
+        '$("#present").shouldNotBe(visible); $("#gone-after").shouldHave(cssClass("also-gone"));',
+      ]),
+    ).toEqual({
+      missing: ["9 .really-gone", "10 #gone-after", "10 .also-gone"],
+      warnings: [],
+    });
+  });
+
   it("still reads test attributes, and says nothing of other strings", async () => {
     expect(
       await run("tests/test_mixed.py", [

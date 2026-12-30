@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { sourceWithoutComments } from "./comments.js";
 import { globBase } from "./files.js";
 import { DEFAULT_LEVELS, type Level, type Levels } from "./kinds.js";
 import type { ConfiguredHelper } from "./link.js";
@@ -10,6 +11,10 @@ export interface Config {
   /**
    * Attributes your tests select on.
    * Default: data-test, data-testid, data-test-id, data-cy, data-qa.
+   *
+   * List `"data-test-*"` to have attributes named after their element read too
+   * (`<button data-test-save>`, selected by `[data-test-save]`). An Ember project has that
+   * without asking.
    */
   attributes?: string[];
   /** Globs for test files. Default: detected from package.json. */
@@ -68,6 +73,10 @@ export interface ResolvedConfig {
   source: string[];
   exclude: string[];
   sourceExclude: string[];
+  /** Files under the test globs that are not tests: the app an addon is tried out in. */
+  testExclude: string[];
+  /** Attributes named after their element (`data-test-save`) are test attributes too. */
+  shorthand: boolean;
   helpers: ConfiguredHelper[];
   transforms: Record<string, Transform>;
   ignore: string[];
@@ -96,6 +105,12 @@ const DEFAULT_ATTRIBUTES = [
   "data-cy",
   "data-qa",
 ];
+
+/**
+ * In `attributes`, asks for attributes named after their element: `<button data-test-save>`.
+ * It is how Ember projects write them, so they need not ask.
+ */
+const SHORTHAND = "data-test-*";
 
 const SCRIPT = "{ts,tsx,js,jsx,mjs,cjs}";
 
@@ -163,6 +178,8 @@ interface Preset {
   /** ...as long as all of these are too. */
   requires?: string[];
   globs: string[];
+  /** Files those globs take in that are not what the preset is for. */
+  exclude?: string[];
 }
 
 const EXTENSIONS = SCRIPT.slice(1, -1);
@@ -257,6 +274,8 @@ const TEST_PRESETS: Preset[] = [
     name: "ember-qunit",
     dependency: ["ember-qunit", "ember-mocha", "@ember/test-helpers"],
     globs: [`tests/**/*.{gjs,gts,${EXTENSIONS}}`],
+    // The app an addon's acceptance tests run against is source, not tests
+    exclude: ["tests/dummy/**"],
   },
   {
     name: "detox",
@@ -286,8 +305,9 @@ const SOURCE_PRESETS: Preset[] = [
   {
     name: "nuxt",
     dependency: ["nuxt"],
+    // Composables and utils render nothing, but hold the ids components are given
     globs: inDirs(
-      ["src", "app", "components", "pages", "layouts"],
+      ["src", "app", "components", "pages", "layouts", "composables", "utils"],
       `{vue,${EXTENSIONS}}`,
     ),
   },
@@ -299,7 +319,11 @@ const SOURCE_PRESETS: Preset[] = [
   {
     name: "next",
     dependency: ["next"],
-    globs: inDirs(["src", "app", "components", "pages"], SCRIPT),
+    // Without a `src` directory, components are as often kept in `ui`, `features` or `lib`
+    globs: inDirs(
+      ["src", "app", "components", "pages", "ui", "features", "lib"],
+      SCRIPT,
+    ),
   },
   {
     name: "angular",
@@ -349,7 +373,11 @@ const SOURCE_PRESETS: Preset[] = [
   {
     name: "ember",
     dependency: ["ember-source"],
-    globs: inDirs(["app", "addon"], `{hbs,gjs,gts,html,${EXTENSIONS}}`),
+    // An addon keeps its components in `addon`, and the app its tests visit in `tests/dummy`
+    globs: inDirs(
+      ["app", "addon", "tests/dummy/app"],
+      `{hbs,gjs,gts,html,${EXTENSIONS}}`,
+    ),
   },
 ];
 
@@ -418,22 +446,27 @@ const readTestIdAttributes = (text: string | undefined) =>
     .map((name) => name.trim())
     .filter((name) => /^[\w:-]+$/.test(name));
 
+const TEST_DIR = /\btestDir\s*:\s*(['"`])([^'"`\n]+)\1/g;
+
 /** What we can learn from playwright.config.* without running it. */
 function readPlaywrightConfig(cwd: string): {
-  testDir?: string;
+  testDirs: string[];
   testIdAttributes: string[];
 } {
-  const text = readToolConfig(cwd, "playwright.config");
-  if (text === undefined) return { testIdAttributes: [] };
-  const testDir = readKey(text, "testDir")
-    ?.replace(/^\.\//, "")
-    .replace(/\/$/, "");
-  return {
+  const raw = readToolConfig(cwd, "playwright.config");
+  if (raw === undefined) return { testDirs: [], testIdAttributes: [] };
+  const text = sourceWithoutComments(raw, "playwright.config.ts");
+  // Each of `projects` may keep its tests in a directory of its own
+  const testDirs = new Set<string>();
+  for (const match of text.matchAll(TEST_DIR)) {
+    const testDir = match[2]!.replace(/^\.\//, "").replace(/\/$/, "");
     // A testDir of "." would make the whole repository a test directory
-    testDir:
-      testDir && testDir !== "." && !testDir.startsWith("..")
-        ? testDir
-        : undefined,
+    if (testDir && testDir !== "." && !testDir.startsWith("..")) {
+      testDirs.add(testDir);
+    }
+  }
+  return {
+    testDirs: [...testDirs],
     testIdAttributes: readTestIdAttributes(text),
   };
 }
@@ -622,11 +655,11 @@ export async function loadConfig(
   const playwright = testPresets.find((preset) => preset.name === "playwright");
   const playwrightConfig = playwright
     ? readPlaywrightConfig(cwd)
-    : { testIdAttributes: [] };
-  if (playwright && playwrightConfig.testDir) {
+    : { testDirs: [], testIdAttributes: [] };
+  if (playwright && playwrightConfig.testDirs.length) {
     testPresets[testPresets.indexOf(playwright)] = {
       ...playwright,
-      globs: inDirs([playwrightConfig.testDir], SCRIPT),
+      globs: inDirs(playwrightConfig.testDirs, SCRIPT),
     };
   }
   const cypress = testPresets.find((preset) => preset.name === "cypress");
@@ -651,7 +684,9 @@ export async function loadConfig(
       name,
     ),
   );
-  const attributes = config.attributes ?? [
+  // Not an attribute but a way of naming them: see `shorthand`
+  const listed = config.attributes?.filter((name) => name !== SHORTHAND);
+  const attributes = (listed?.length ? listed : undefined) ?? [
     ...new Set([
       ...DEFAULT_ATTRIBUTES,
       // `testIdAttribute` decides what getByTestId() selects on
@@ -718,6 +753,15 @@ export async function loadConfig(
     source,
     exclude: config.exclude ?? [],
     sourceExclude: SOURCE_EXCLUDE,
+    // Globs of your own say exactly which files are tests
+    testExclude: config.tests
+      ? []
+      : testPresets.flatMap((preset) => preset.exclude ?? []),
+    shorthand:
+      (config.attributes?.includes(SHORTHAND) ?? false) ||
+      [...testPresets, ...sourcePresets].some((preset) =>
+        preset.name.startsWith("ember"),
+      ),
     helpers: [
       ...BUILTIN_HELPERS.map((name) => ({ name, arg: 0 })),
       // Listed after the built-ins so a user entry with the same name wins

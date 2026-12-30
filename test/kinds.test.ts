@@ -806,6 +806,26 @@ describe("where source writes ids, classes and names", () => {
     ).toEqual(["#chart-id", "#posted-id", "#record-7"]);
   });
 
+  it("reads the attributes of a call however long its children run", async () => {
+    const children = Array.from(
+      { length: 300 },
+      (_, index) => `h('span', {}, 'child number ${index}')`,
+    ).join(", ");
+    expect(children.length).toBeGreaterThan(8000);
+    expect(
+      await absent(
+        {
+          "src/render.ts": `
+            export const page = () => h('div', { id: 'app-root', class: 'app-shell' }, [${children}])
+            // What follows a call that has ended is not its attributes
+            export const other = [h('p'), { id: 'not-an-attribute' }]
+          `,
+        },
+        ["#app-root", ".app-shell", "#not-an-attribute"],
+      ),
+    ).toEqual(["#not-an-attribute"]);
+  });
+
   it("accepts loosely what a stylesheet or a class list elsewhere names", async () => {
     const source = {
       "src/App.vue": `<template><div :class="look" /></template>

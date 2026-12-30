@@ -10,6 +10,7 @@
  * in the spelling of each language: `By.id("save")`, `(By.ID, "save")`, `By.Id("save")`,
  * `page.get_by_text("Sign in")`, `Page.GetByText("Sign in")`, `click_on "Sign in"`.
  */
+import { textWithoutComments } from "./comments.js";
 import { applyOperator, namedValue, namesPattern } from "./css.js";
 import {
   IGNORE_MARKER,
@@ -28,8 +29,8 @@ export interface TextMatchers {
   xpath: RegExp;
   xpathFunction: RegExp;
   helper: RegExp | undefined;
-  /** `[data-test-save]`: an attribute whose name is the test id. */
-  named: RegExp;
+  /** `[data-test-save]`: an attribute whose name is the test id. Not set when those aren't read. */
+  named: RegExp | undefined;
   configured: Set<string>;
 }
 
@@ -45,6 +46,7 @@ const VALUE = `([^"'\\\\\\]]*)`;
 export function textMatchers(
   attributes: string[],
   helpers: ConfiguredHelper[],
+  shorthand = true,
 ): TextMatchers {
   const names = namesPattern(attributes);
   // Only helpers whose value is the first argument can be read without parsing
@@ -53,10 +55,12 @@ export function textMatchers(
     .map((helper) => escapeRegex(helper.name));
   return {
     configured: new Set(attributes.map((name) => name.toLowerCase())),
-    named: new RegExp(
-      `\\[\\s*(data-test-[\\w-]+)\\s*(?:([~|^$*]?)=\\s*(?:${Q}${VALUE}${Q}|([^\\]\\s"'\\\\]+)))?\\s*\\]`,
-      "g",
-    ),
+    named: shorthand
+      ? new RegExp(
+          `\\[\\s*(data-test-[\\w-]+)\\s*(?:([~|^$*]?)=\\s*(?:${Q}${VALUE}${Q}|([^\\]\\s"'\\\\]+)))?\\s*\\]`,
+          "g",
+        )
+      : undefined,
     marker: new RegExp(
       `\\[\\s*(?:${names})\\s*[~|^$*]?=|@(?:${names})\\s*[=,]`,
       "g",
@@ -312,6 +316,49 @@ const CAPYBARA_KIND: Record<string, string> = {
 };
 const CAPYBARA_TYPED = /\bwith:\s*(?=["'])/g;
 
+/**
+ * `byId("x")`, `hasClass("x")` and `locator("x")` are ordinary names: a unit test has a
+ * `Country.byName("France")` of its own. They are only read in a file that says which browser
+ * library it drives, which its imports do, or that calls one in a way nothing else is called.
+ */
+const FRAMEWORK =
+  /selenium|selenide|webdriver|playwright|appium|capybara|watir|\bfind_?elements?\s*\(/i;
+/** A Playwright page used without an import, as pytest hands one to a test. */
+const DRIVES_A_PAGE =
+  /\bpage\s*\.\s*(?:goto|navigate|locator|get_by_|getBy|wait_for_selector|waitForSelector)/i;
+/** Capybara is required once for the whole suite, so its specs go by where they are kept... */
+const CAPYBARA_FILE =
+  /(?:^|\/)(?:system|features?|acceptance|e2e|integration|step_definitions)\//;
+/** ...or by what only they do. */
+const CAPYBARA_SPEC =
+  /\bvisit[ (]|\btype: :(?:system|feature)\b|SystemTestCase|\b(?:feature|scenario)\s*\(?\s*["']/;
+
+/** Calls whose arguments say what must not be there: Selenide's shouldNotHave(cssClass("x")). */
+const NEGATING = /^(?:shouldNot\w*|not)$/;
+
+/**
+ * Is the call at `index` an argument of one that negates it, however deep:
+ * `shouldNot(have(cssClass("x")))`?
+ */
+function insideNegation(text: string, index: number): boolean {
+  let depth = 0;
+  for (let i = index - 1; i >= 0 && i > index - 300; i--) {
+    const ch = text[i];
+    if (ch === ";" || ch === "{" || ch === "}") return false;
+    if (ch === ")") depth++;
+    else if (ch === "(") {
+      if (depth > 0) {
+        depth--;
+        continue;
+      }
+      let start = i;
+      while (start > 0 && /[\w$]/.test(text[start - 1]!)) start--;
+      if (NEGATING.test(text.slice(start, i))) return true;
+    }
+  }
+  return false;
+}
+
 /** Index just past the bracket that closes the one at `open`. */
 function closing(text: string, open: number, limit = 600): number {
   let depth = 0;
@@ -332,10 +379,12 @@ function closing(text: string, open: number, limit = 600): number {
 /** Finds the calls above and reports what each one asks for. */
 function kindQueries(
   text: string,
-  language: Language,
+  file: string,
   add: (index: number, end: number, body: Body) => void,
   typed: Set<string>,
 ) {
+  const language = languageOf(file);
+  const named = FRAMEWORK.test(text) || DRIVES_A_PAGE.test(text);
   const query = (index: number, at: number, as: string) => {
     const string = literal(text, at);
     if (!string || !string.value) return undefined;
@@ -360,6 +409,15 @@ function kindQueries(
     );
     const at = match.index + match[0].length;
     const onPage = PAGE.test(owner);
+    if (!named && !onPage) continue;
+    // Asserting that a class or an attribute is absent says nothing about where it is
+    // written: Not.ToHaveClass(), not().hasClass(), shouldNotHave(cssClass())
+    const negated =
+      owner === "Not" ||
+      /\bnot\(\)\s*\.\s*$/.test(
+        text.slice(Math.max(0, match.index - 12), match.index),
+      ) ||
+      insideNegation(text, match.index);
 
     if (PAIRS.test(name)) {
       // toHaveAttribute("name", "email"): the first string names the attribute
@@ -368,7 +426,7 @@ function kindQueries(
         attribute &&
         /^\s*,\s*/.exec(text.slice(attribute.end, attribute.end + 20));
       const value = comma && literal(text, attribute.end + comma[0].length);
-      if (value && owner !== "Not") {
+      if (value && !negated) {
         add(match.index, value.end, {
           q: value.value,
           as: "a",
@@ -395,17 +453,11 @@ function kindQueries(
           ? ANYWHERE[name]
           : undefined;
     if (!as) continue;
-    // Asserting that a class is absent says nothing about where it is written
-    const negated =
-      owner === "Not" ||
-      /\bnot\(\)\s*\.\s*$/.test(
-        text.slice(Math.max(0, match.index - 12), match.index),
-      );
     if (negated && (as === "c" || as === "i")) continue;
     query(match.index, at, as);
   }
 
-  if (text.includes("By.")) {
+  if (named && text.includes("By.")) {
     for (const match of text.matchAll(BY_CONSTANT)) {
       const as = BY[normalised(match[1]!)];
       if (as) query(match.index, match.index + match[0].length, as);
@@ -417,18 +469,21 @@ function kindQueries(
       if (as) query(match.index, match.index + match[0].length, as);
     }
   }
-  for (const match of text.matchAll(ROLE)) {
+  for (const match of named ? text.matchAll(ROLE) : []) {
     const from = match.index + match[0].length;
     const inside = text.slice(from, closing(text, from - 1));
     for (const name of inside.matchAll(ROLE_NAME)) {
       query(match.index, from + name.index + name[0].length, "t");
     }
   }
-  for (const match of text.matchAll(HAS_TEXT)) {
+  for (const match of named ? text.matchAll(HAS_TEXT) : []) {
     query(match.index, match.index + match[0].length, "t");
   }
 
-  if (language === "ruby") {
+  if (
+    language === "ruby" &&
+    (named || CAPYBARA_FILE.test(file) || CAPYBARA_SPEC.test(text))
+  ) {
     for (const match of text.matchAll(BY_SYMBOL)) {
       const as = SYMBOLS[match[1] ?? match[2]!];
       if (as) query(match.index, match.index + match[0].length, as);
@@ -450,17 +505,25 @@ function kindQueries(
   }
 }
 
+/** A line that holds a comment and nothing else. */
+const COMMENT_ONLY = /^\s*(?:\/\/|\/\*|\*|#|--|'|<!--)/;
+
 export function analyzeText(
-  text: string,
+  original: string,
   matchers: TextMatchers,
   file = "",
 ): TestFacts {
+  // A test that is commented out is not run. Comments become blanks, so every offset and
+  // line stays where it was; the ignore markers are read from the text as it was written
+  const text = textWithoutComments(original, languageOf(file));
   const uses: Use[] = [];
   const lineStarts = [0];
   for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) {
     lineStarts.push(i + 1);
   }
-  const hasIgnores = text.includes(IGNORE_MARKER);
+  const hasIgnores = original.includes(IGNORE_MARKER);
+  const lineText = (line: number) =>
+    original.slice(lineStarts[line]!, lineStarts[line + 1] ?? original.length);
   const covered: [number, number][] = [];
 
   const addBody = (index: number, length: number, body: Body) => {
@@ -473,9 +536,11 @@ export function analyzeText(
     }
     covered.push([index, index + length]);
     if (hasIgnores) {
-      const from = lineStarts[Math.max(0, low - 1)]!;
-      const to = lineStarts[low + 1] ?? text.length;
-      if (text.slice(from, to).includes(IGNORE_MARKER)) return;
+      // The marker at the end of the line, or on a line of its own above it. At the end of
+      // the line above it is about that line
+      if (lineText(low).includes(IGNORE_MARKER)) return;
+      const above = low > 0 ? lineText(low - 1) : "";
+      if (above.includes(IGNORE_MARKER) && COMMENT_ONLY.test(above)) return;
     }
     uses.push({
       l: low + 1,
@@ -505,7 +570,7 @@ export function analyzeText(
       ]);
     }
   }
-  if (text.includes("[data-test-")) {
+  if (matchers.named && text.includes("[data-test-")) {
     for (const match of text.matchAll(matchers.named)) {
       if (matchers.configured.has(match[1]!.toLowerCase())) continue;
       const value = match[3] ?? match[4];
@@ -543,7 +608,7 @@ export function analyzeText(
   const typed = new Set<string>();
   kindQueries(
     text,
-    languageOf(file),
+    file,
     // A use that only starts inside a marker's range is still its own use
     (index, end, body) => addBody(index, end - index + 1, body),
     typed,

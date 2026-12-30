@@ -30,11 +30,12 @@ describe("playwright + react fixture", () => {
     expect(
       result.missing.find((f) => f.selector === "add-todo-btn")?.suggestion,
     ).toEqual({ value: "add-todo", file: "src/App.tsx", line: 15 });
-    expect(result.warnings.map((f) => `${f.file}:${f.line} ${f.selector}`)).toEqual(
-      ['e2e/filters.spec.ts:9 "Archive all"'],
-    );
+    expect(
+      result.warnings.map((f) => `${f.file}:${f.line} ${f.selector}`),
+    ).toEqual(['e2e/filters.spec.ts:9 "Archive all"']);
     expect(result.skipped).toEqual([]);
-    expect(result.stats.matched).toEqual({ exact: 11, pattern: 4, loose: 3 });
+    // `TEST_IDS.footer` and `TEST_IDS.clear` are followed into the file that declares them
+    expect(result.stats.matched).toEqual({ exact: 13, pattern: 4, loose: 1 });
   });
 });
 

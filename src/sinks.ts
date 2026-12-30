@@ -130,6 +130,8 @@ const EMBER: Record<string, string> = {
 export interface FileFlags {
   /** It imports `@ember/test-helpers`. */
   ember?: boolean;
+  /** It imports `@vue/test-utils`. */
+  vue?: boolean;
 }
 
 /** Methods that take a selector whatever they are called on. */
@@ -398,8 +400,16 @@ const VALUE_MATCHER = /^(?:toContain|toBe|toEqual|toStrictEqual)$/;
  *   expect(el.getAttribute('name')).toBe('email')
  *
  * Only when the matcher hangs straight off `expect()`: after `.not` it asserts an absence.
+ * `classes()` and `attributes()` are ordinary names, a `course.classes()` being as likely as a
+ * wrapper's, so those two only count in a file that imports Vue Test Utils or on something
+ * called `wrapper`.
  */
-function valueAssertion(name: string, receiver: Node, args: Node[]): Query[] {
+function valueAssertion(
+  name: string,
+  receiver: Node,
+  args: Node[],
+  flags: FileFlags,
+): Query[] {
   if (
     receiver.type !== "CallExpression" ||
     unwrap(receiver.callee).type !== "Identifier" ||
@@ -420,6 +430,13 @@ function valueAssertion(name: string, receiver: Node, args: Node[]): Query[] {
       : [];
   }
   const given: Node[] = subject.arguments;
+  if (
+    (property === "classes" || property === "attributes") &&
+    !flags.vue &&
+    rootOf(member.object) !== "wrapper"
+  ) {
+    return [];
+  }
   if (property === "classes") {
     return name === "toContain" && !given.length
       ? [{ arg: first, as: "c" }]
@@ -632,7 +649,9 @@ function classify(call: Node, flags: FileFlags): Query[] {
       as: ASSERTIONS[name]!,
     }));
   }
-  if (VALUE_MATCHER.test(name)) return valueAssertion(name, receiver, args);
+  if (VALUE_MATCHER.test(name)) {
+    return valueAssertion(name, receiver, args, flags);
+  }
   // qunit-dom: assert.dom('#save').hasClass('primary')
   if (
     name === "dom" &&

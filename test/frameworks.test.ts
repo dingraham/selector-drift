@@ -467,6 +467,36 @@ describe("vue test utils", () => {
       }),
     ).toEqual([".gone-class", '[name="gone-name"]']);
   });
+
+  it("only takes classes() and attributes() for a wrapper's where the file says so", async () => {
+    const files = {
+      "package.json": manifest(["vue", "@vue/test-utils"]),
+      "src/App.vue": `<template><main class="shown" /></template>`,
+    };
+    // A unit test of something else that has classes and attributes of its own
+    expect(
+      await missing({
+        ...files,
+        "tests/course.spec.ts": `
+          expect(course.classes()).toContain('biology')
+          expect(node.attributes('id')).toBe('n-1')
+          expect(node.attributes('name')).toBe('root')
+        `,
+      }),
+    ).toEqual([]);
+    // Whatever the wrapper is called, once the file imports Vue Test Utils
+    expect(
+      await missing({
+        ...files,
+        "tests/App.spec.ts": `
+          import { shallowMount } from '@vue/test-utils'
+          const view = shallowMount(App)
+          expect(view.classes()).toContain('shown')
+          expect(view.classes()).toContain('gone-class')
+        `,
+      }),
+    ).toEqual([".gone-class"]);
+  });
 });
 
 describe("assertions on the dom", () => {
@@ -618,15 +648,100 @@ describe("parameterised tests", () => {
       it.each(ROWS)('renders %s', (id) => {
         screen.getByTestId(id)
       })
-      test.for([['present', 'label']])('renders %s', (row) => {
+      test.for([['present', 'label'], ['gone-by-index', 'label']])('renders %s', (row) => {
         screen.getByTestId(row[0])
       })
     `);
-    expect(missing).toEqual([]);
-    expect(skipped.map((site) => site.code)).toEqual([
-      "getByTestId(id)",
-      "getByTestId(row[0])",
+    // A row that is written out is read by position; `label` is not taken for a test id
+    expect(missing.map((finding) => finding.selector)).toEqual([
+      "gone-by-index",
     ]);
+    expect(skipped.map((site) => site.code)).toEqual(["getByTestId(id)"]);
+  });
+
+  it("reads rows that are spread in or given by name, cell by cell", async () => {
+    const { missing, skipped } = await result(`
+      const BASE = [['present', 'Present label'], ['gone-in-base', 'Base label']]
+      it.each([...BASE, ['gone-added', 'Added label']])('%s', (id, label) => {
+        screen.getByTestId(id)
+      })
+      const SHOWN = ['present', 'Shown label']
+      const HIDDEN = ['gone-by-name', 'Hidden label']
+      it.each([SHOWN, HIDDEN])('%s', (id, label) => {
+        screen.getByTestId(id)
+      })
+      // A row that is one value is the one argument; the next row is still read by cell
+      it.each(['present', ['gone-mixed', 'Mixed label']])('%s', (id, label) => {
+        screen.getByTestId(id)
+      })
+      // Past something spread into a row, where each cell sits is not known
+      it.each([['Row label', ...rest, 'present']])('%s', (label, id) => {
+        screen.getByTestId(id)
+      })
+    `);
+    // The labels are never taken for test ids
+    expect(missing.map((finding) => finding.selector)).toEqual([
+      "gone-in-base",
+      "gone-added",
+      "gone-by-name",
+      "gone-mixed",
+    ]);
+    expect(skipped.map((site) => site.line)).toEqual([17]);
+  });
+
+  it("skips a table with a row it cannot see, without guessing", async () => {
+    const { missing, skipped } = await result(`
+      import { SAVE, MORE } from './rows'
+      it.each([SAVE, ['gone-beside-import', 'Label']])('%s', (id) => {
+        screen.getByTestId(id)
+      })
+      it.each([...MORE, ['gone-beside-spread', 'Label']])('%s', (id) => {
+        screen.getByTestId(id)
+      })
+    `);
+    expect(missing).toEqual([]);
+    expect(skipped.map((site) => site.line)).toEqual([4, 7]);
+  });
+
+  it("does not take a table for another of the same name", async () => {
+    const { missing, skipped } = await result(`
+      const cases = ['gone-outer']
+      function shared(cases) {
+        it.each(cases)('%s', (id) => {
+          screen.getByTestId(id)
+        })
+      }
+      for (const cases of [['present']]) {
+        it.each(cases)('%s', (id) => {
+          screen.getByTestId(id)
+        })
+      }
+      function destructured({ cases }) {
+        it.each(cases)('%s', (id) => {
+          screen.getByTestId(id)
+        })
+      }
+      it.each(cases)('%s', (id) => {
+        screen.getByTestId(id)
+      })
+    `);
+    // Only the last one is the table at the top: the others are unknown, and say so
+    expect(missing.map((finding) => finding.line)).toEqual([19]);
+    expect(skipped.map((site) => site.line)).toEqual([5, 10, 15]);
+  });
+
+  it("reads the default of a parameter a row has no cell for", async () => {
+    const { missing, skipped } = await result(`
+      it.each([['present'], ['present', 'gone-given']])('%s', (id, extra = 'gone-default') => {
+        screen.getByTestId(extra)
+        screen.getByTestId(id)
+      })
+    `);
+    expect(missing.map((finding) => finding.selector)).toEqual([
+      "gone-default",
+      "gone-given",
+    ]);
+    expect(skipped).toEqual([]);
   });
 
   it("reads the keys and values of Object.entries, keys and values", async () => {
@@ -796,6 +911,65 @@ describe("ember", () => {
     ).toEqual(["12 [data-test-gone-in-gts]"]);
   });
 
+  it("reads a template-tag test whose class has no semicolons", async () => {
+    const result = await run({
+      ...APP,
+      "tests/integration/demo-test.gjs": `
+        import { module, test } from 'qunit'
+        import { render, click } from '@ember/test-helpers'
+        import Component from '@glimmer/component'
+        import { service } from '@ember/service'
+
+        class Demo extends Component {
+          @service router
+          <template><button data-test-save-button>Save</button></template>
+        }
+        const Row = <template><li data-test-row="1" /></template>
+        const pick = (wide) => wide ? <template><Demo /></template> : Row
+
+        module('demo', function (hooks) {
+          test('it renders', async function (assert) {
+            await render(<template><Demo /></template>)
+            await click('[data-test-save-button]')
+            await click('[data-test-gone-in-gjs]')
+          })
+        })
+      `,
+    });
+    expect(
+      result.missing.map((finding) => `${finding.line} ${finding.selector}`),
+    ).toEqual(["18 [data-test-gone-in-gjs]"]);
+    expect(result.unparsed).toEqual([]);
+  });
+
+  it("takes the app an addon is tried out in as source, not as tests", async () => {
+    const result = await run({
+      "package.json": manifest([
+        "ember-source",
+        "ember-qunit",
+        "@ember/test-helpers",
+      ]),
+      "addon/components/intro.hbs": `<p data-test-intro>Hi</p>`,
+      "tests/dummy/app/templates/application.hbs": `<h1 data-test-demo-intro>Demo</h1>`,
+      // A component of the dummy app selects something: that is the app, not a test
+      "tests/dummy/app/components/widget.js": `
+        export default class Widget {
+          find() { return this.element.querySelector('.inner-of-dummy') }
+        }
+      `,
+      "tests/acceptance/demo-test.js": `
+        import { click } from '@ember/test-helpers'
+        await click('[data-test-demo-intro]')
+        await click('[data-test-intro]')
+        await click('[data-test-gone]')
+      `,
+    });
+    expect(
+      result.missing.map((finding) => `${finding.line} ${finding.selector}`),
+    ).toEqual(["5 [data-test-gone]"]);
+    expect(result.stats.testFiles).toBe(1);
+  });
+
   it("reads ignore and extraPatterns in the same notation", async () => {
     expect(
       await missing(
@@ -816,5 +990,65 @@ describe("ember", () => {
         },
       ),
     ).toEqual(['[data-test-tab="gone"]', "[data-test-gone]"].sort());
+  });
+});
+
+describe("attributes named after their element, outside ember", () => {
+  const SELECTED = [
+    '[data-test-state="open"]',
+    "[data-test-save]",
+    '[data-test-row="3"]',
+    '[data-test-kind="plain"]',
+    "[data-test-made]",
+    "[data-test-set]",
+    "[data-test-in-pug]",
+    "[data-test-really-gone]",
+  ];
+  const files = {
+    "package.json": manifest(["cypress", "vue", "react"]),
+    "src/Plain.tsx": `export const A = () => <div data-test-state="open" data-test-save data-test-never-selected />;`,
+    // Each of these names the attribute some other way than on a tag
+    "src/Props.tsx": `const props = { 'data-test-kind': 'plain' };\nexport const B = () => <div {...props} />;`,
+    "src/Create.ts": `export const C = () => createElement('div', { "data-test-made": true });`,
+    "src/Row.vue": `<template><tr v-bind:data-test-row="row.id" /></template>`,
+    "src/Pug.vue": `<template lang="pug">\nbutton(data-test-in-pug)\n</template>`,
+    "src/dom.ts": `el.setAttribute('data-test-set', '')`,
+    "cypress/e2e/a.cy.js": SELECTED.map(
+      (selector) => `cy.get(${JSON.stringify(selector)})`,
+    ).join("\n"),
+  };
+
+  it("leaves them alone unless the config asks", async () => {
+    const result = await run(files, { strict: true, unused: "error" });
+    expect(result.missing).toEqual([]);
+    expect(result.unused).toEqual([]);
+    expect(result.ok).toBe(true);
+  });
+
+  it("reads them when attributes lists data-test-*, however they are written", async () => {
+    const result = await run(files, {
+      strict: true,
+      attributes: ["data-test", "data-test-*"],
+    });
+    expect(result.missing.map((finding) => finding.selector)).toEqual([
+      "[data-test-really-gone]",
+    ]);
+    expect(result.unused.map((attribute) => attribute.value)).toEqual([
+      "[data-test-never-selected]",
+    ]);
+  });
+
+  it("keeps the usual attributes when data-test-* is all that is listed", async () => {
+    const result = await run(
+      {
+        ...files,
+        "cypress/e2e/a.cy.js": `cy.get('[data-testid="gone-id"]'); cy.get('[data-test-save]'); cy.get('[data-test-gone]')`,
+      },
+      { attributes: ["data-test-*"] },
+    );
+    expect(result.missing.map((finding) => finding.selector)).toEqual([
+      "gone-id",
+      "[data-test-gone]",
+    ]);
   });
 });

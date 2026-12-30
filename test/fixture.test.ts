@@ -53,7 +53,8 @@ describe("cypress + vue fixture", () => {
     const result = await check({ cwd: fixture, cache: false });
     expect(result.skipped.map((s) => s.code)).toEqual(["el(item.selector)"]);
     expect(result.vacuousPatterns).toEqual(["*-*"]);
-    expect(result.stats.matched).toEqual({ exact: 16, pattern: 6, loose: 1 });
+    // Counted once for each selector, however often it is used
+    expect(result.stats.matched).toEqual({ exact: 13, pattern: 5, loose: 1 });
   });
 
   it("strict mode rejects values that are not written on a test attribute", async () => {

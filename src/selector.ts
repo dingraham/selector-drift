@@ -17,8 +17,14 @@
  * Anything inside a negation (`:not(.hidden)`, `not(@id="x")`) is left out: such a selector
  * matches elements that lack the thing, so it doesn't require it to exist.
  */
-import { applyOperator } from "./css.js";
-import { CLASS, ID, TEXT } from "./kinds.js";
+import {
+  applyOperator,
+  closing,
+  skipQuoted,
+  splitAlternatives,
+  withoutNegations,
+} from "./css.js";
+import { ALL, ANY, CLASS, ID, TEXT } from "./kinds.js";
 import { WILD, collapse, isPureWildcard } from "./sym.js";
 
 export interface Wanted {
@@ -103,13 +109,66 @@ export const normalizeText = (text: string) => text.replace(/\s+/g, " ").trim();
 
 const TWO_LETTERS = /\p{L}[^]*\p{L}/u;
 
+/** How many ways of satisfying one selector are told apart before it counts as unknown. */
+const MAX_ALTERNATIVES = 32;
+
 class Collector {
   readonly values = new Set<string>();
+  /**
+   * Lists of alternatives (`a, b`, `:is(a, b)`): of each list, one alternative being there
+   * is enough. An alternative is the values it asks for.
+   */
+  readonly lists: string[][][] = [];
   dynamic = false;
   /** WebdriverIO's text selectors match ids and attributes as substrings. */
   substring = false;
 
   constructor(readonly want: Wanted) {}
+
+  /** A collector for one alternative of a list. */
+  child(): Collector {
+    const child = new Collector(this.want);
+    child.substring = this.substring;
+    return child;
+  }
+
+  /** Every way of satisfying what was collected, each as the values it takes. */
+  private ways(): string[][] | undefined {
+    let ways: string[][] = [[...this.values]];
+    for (const list of this.lists) {
+      if (ways.length * list.length > MAX_ALTERNATIVES) return undefined;
+      ways = ways.flatMap((way) => list.map((option) => [...way, ...option]));
+    }
+    return ways;
+  }
+
+  /**
+   * Records a list of alternatives. One that asks for nothing that can be checked (`button`)
+   * is passed over: the others are still looked for.
+   */
+  either(options: Collector[]) {
+    const list: string[][] = [];
+    for (const option of options) {
+      this.dynamic ||= option.dynamic;
+      const ways = option.ways();
+      if (!ways) this.dynamic = true;
+      else for (const way of ways) if (way.length) list.push(way);
+    }
+    if (list.length === 1) for (const value of list[0]!) this.values.add(value);
+    else if (list.length) this.lists.push(list);
+  }
+
+  parts(): Parts {
+    const values = [...this.values];
+    for (const list of this.lists) {
+      const options = [
+        ...new Set(list.map((option) => [...new Set(option)].sort().join(ALL))),
+      ];
+      if (options.length === 1) values.push(...options[0]!.split(ALL));
+      else values.push(options.join(ANY));
+    }
+    return { values, dynamic: this.dynamic };
+  }
 
   private add(prefix: string, raw: string) {
     const value = collapse(raw);
@@ -199,29 +258,37 @@ class Collector {
 // Scanning helpers
 // ---------------------------------------------------------------------------
 
-/** Index just past the string that opens at `index`. */
-function skipQuoted(text: string, index: number): number {
-  const quote = text[index];
-  for (let i = index + 1; i < text.length; i++) {
-    if (text[i] === "\\") i++;
-    else if (text[i] === quote) return i + 1;
-  }
-  return text.length;
-}
+/**
+ * The names of elements. A word in front of `.name` or `#name` that is none of these is not
+ * a tag, and the text is not a selector: `users.email` is a column, `Form.Item` a component,
+ * `config.api.url` a path.
+ */
+const ELEMENTS = new Set(
+  (
+    "a abbr address area article aside audio b base bdi bdo blockquote body br button canvas " +
+    "caption cite code col colgroup data datalist dd del details dfn dialog div dl dt em embed " +
+    "fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 head header hgroup hr html i " +
+    "iframe img input ins kbd label legend li link main map mark menu meta meter nav noscript " +
+    "object ol optgroup option output p param picture pre progress q rp rt ruby s samp script " +
+    "search section select slot small source span strong style sub summary sup table tbody td " +
+    "template textarea tfoot th thead time title tr track u ul var video wbr " +
+    // No longer in the standard, still in pages
+    "acronym applet big center dir font frame frameset marquee nobr strike tt " +
+    // SVG and MathML
+    "svg g path circle ellipse line polygon polyline rect text tspan textpath defs use symbol " +
+    "image clippath mask pattern lineargradient radialgradient stop filter foreignobject marker " +
+    "desc metadata switch view animate animatemotion animatetransform set mpath " +
+    "math mi mn mo mrow msup msub mfrac msqrt mtext"
+  ).split(" "),
+);
 
-/** Index of the bracket that closes the one at `index`, or the end of the text. */
-function closing(text: string, index: number): number {
-  const open = text[index]!;
-  const close = open === "(" ? ")" : "]";
-  let depth = 0;
-  for (let i = index; i < text.length; i++) {
-    const ch = text[i]!;
-    if (ch === '"' || ch === "'") i = skipQuoted(text, i) - 1;
-    else if (ch === "\\") i++;
-    else if (ch === open) depth++;
-    else if (ch === close && --depth === 0) return i;
-  }
-  return text.length;
+function isElement(name: string): boolean {
+  // A custom element has a hyphen; a name that is partly unknown may be anything
+  if (name.includes("-") || name.includes(WILD)) return true;
+  const lower = name.toLowerCase();
+  // `Form`, `Modal`: a component, as Enzyme and Vue Test Utils select them
+  if (name !== lower && name !== name.toUpperCase()) return false;
+  return ELEMENTS.has(lower) || (lower.startsWith("fe") && lower.length > 4);
 }
 
 /** Reads a CSS identifier, resolving escapes (`md\:flex` is the class `md:flex`). */
@@ -287,8 +354,34 @@ function scanAttribute(inner: string, out: Collector) {
   out.attribute(name!, operator, value);
 }
 
+/** A selector, or a list of them: of `a, b` one side being there is enough. */
 function scanCss(text: string, out: Collector) {
+  const parts = splitAlternatives(text, false);
+  if (parts.length === 1) return scanOne(text, out);
+  out.either(
+    parts.map((part) => {
+      const option = out.child();
+      scanOne(part, option);
+      return option;
+    }),
+  );
+}
+
+const isNameStart = (ch: string) => {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 97 && code <= 122) ||
+    (code >= 65 && code <= 90) ||
+    code === 95 ||
+    code >= 0xa0
+  );
+};
+
+function scanOne(text: string, out: Collector) {
   let i = 0;
+  // Whether the next name would be a tag, and whether the tag it follows is one
+  let first = true;
+  let tag = true;
   while (i < text.length) {
     const ch = text[i]!;
     if (ch === '"' || ch === "'") {
@@ -297,17 +390,30 @@ function scanCss(text: string, out: Collector) {
       i += 2;
     } else if (ch === "#") {
       const { name, end } = readIdent(text, i + 1, true);
-      out.id(name);
+      if (tag) out.id(name);
+      first = false;
       i = Math.max(end, i + 1);
     } else if (ch === ".") {
       const { name, end } = readIdent(text, i + 1, false);
-      out.className(name);
+      if (tag) out.className(name);
+      first = false;
       i = Math.max(end, i + 1);
+    } else if (first && isNameStart(ch)) {
+      const { name, end } = readIdent(text, i, false);
+      tag = isElement(name);
+      first = false;
+      i = Math.max(end, i + 1);
+    } else if (ch === " " || ch === ">" || ch === "+" || ch === "~") {
+      first = true;
+      tag = true;
+      i++;
     } else if (ch === "[") {
+      first = false;
       const close = closing(text, i);
       scanAttribute(text.slice(i + 1, close), out);
       i = close + 1;
     } else if (ch === ":") {
+      first = false;
       const start = text[i + 1] === ":" ? i + 2 : i + 1;
       const { name, end } = readIdent(text, start, false);
       i = Math.max(end, start);
@@ -322,7 +428,8 @@ function scanCss(text: string, out: Collector) {
         i = close + 1;
       }
     } else {
-      // A tag name, a combinator, or a span we know nothing about
+      // A span we know nothing about
+      first = false;
       i++;
     }
   }
@@ -351,36 +458,38 @@ const XPATH_TEXT_FUNCTION = new RegExp(
   `\\b(?:contains|starts-with|ends-with)\\(\\s*${NODE_TEXT}\\s*,\\s*${STRING}\\s*\\)`,
   "g",
 );
-const XPATH_NOT = /\bnot\s*\(/g;
 const XPATH_OPERATORS: Record<string, string> = {
   contains: "*",
   "starts-with": "^",
   "ends-with": "$",
 };
 
-function scanXPath(text: string, out: Collector) {
-  const negated: [number, number][] = [];
-  for (const match of text.matchAll(XPATH_NOT)) {
-    const open = match.index + match[0].length - 1;
-    negated.push([open, closing(text, open)]);
-  }
-  const wanted = (index: number) =>
-    !negated.some(([from, to]) => index > from && index < to);
+/** A path, or several: of `//a | //b` and `@x="a" or @x="b"` one side is enough. */
+function scanXPath(raw: string, out: Collector) {
+  const text = withoutNegations(raw);
+  const parts = splitAlternatives(text, true);
+  if (parts.length === 1) return scanPath(text, out);
+  out.either(
+    parts.map((part) => {
+      const option = out.child();
+      scanPath(part, option);
+      return option;
+    }),
+  );
+}
 
+function scanPath(text: string, out: Collector) {
   const classTokens: [number, number][] = [];
   for (const match of text.matchAll(XPATH_CLASS_TOKEN)) {
     classTokens.push([match.index, match.index + match[0].length]);
-    if (wanted(match.index)) {
-      out.attribute("class", "~", (match[3] ?? match[4] ?? "").trim());
-    }
+    out.attribute("class", "~", (match[3] ?? match[4] ?? "").trim());
   }
   for (const match of text.matchAll(XPATH_EQUALS)) {
-    if (match[2] === "=" && wanted(match.index)) {
+    if (match[2] === "=") {
       out.attribute(match[1]!, "", match[3] ?? match[4] ?? "");
     }
   }
   for (const match of text.matchAll(XPATH_FUNCTION)) {
-    if (!wanted(match.index)) continue;
     const inToken = classTokens.some(
       ([from, to]) => match.index >= from && match.index < to,
     );
@@ -392,12 +501,12 @@ function scanXPath(text: string, out: Collector) {
     );
   }
   for (const match of text.matchAll(XPATH_ID)) {
-    if (wanted(match.index)) out.id(match[1] ?? match[2] ?? "");
+    out.id(match[1] ?? match[2] ?? "");
   }
   if (out.want.text) {
     for (const regex of [XPATH_TEXT_EQUALS, XPATH_TEXT_FUNCTION]) {
       for (const match of text.matchAll(regex)) {
-        if (wanted(match.index)) out.text(match[1] ?? match[2] ?? "");
+        out.text(match[1] ?? match[2] ?? "");
       }
     }
   }
@@ -559,7 +668,7 @@ export function selectorParts(
   const text = selector.trim();
   if (xpath) scanXPath(text, out);
   else for (const part of splitChain(text)) scanPart(part.trim(), out);
-  return { values: [...out.values], dynamic: out.dynamic };
+  return out.parts();
 }
 
 /** A value passed where the test names the attribute separately: `By.id(value)`. */

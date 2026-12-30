@@ -1,13 +1,14 @@
 /**
- * Classes and ids that come with the project's dependencies.
+ * Classes, ids and field names that come with the project's dependencies.
  *
  * A test that clicks `.el-dialog__close` or waits for `.swiper-slide-active` selects on
  * markup a component library renders: no file of the app spells those names out, and they
  * are not drift. They are looked for in two places:
  *
  *   - the stylesheets the project's direct dependencies ship (`node_modules/<name>/**.css`)
- *   - a short table of class prefixes, for libraries that inject their styles from script
- *     and so ship no stylesheet to read
+ *   - short tables of the prefixes libraries give what they render: classes, for those that
+ *     inject their styles from script and so ship no stylesheet to read; the ids they
+ *     generate to tie a label to its field; the names of the fields a payment form brings
  *
  * Reading stylesheets only happens when a class or id is not found in the app's own source,
  * and the answers are remembered until `package.json` or the lockfile changes.
@@ -15,7 +16,7 @@
  */
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
-import { CLASS, ID, bare } from "./kinds.js";
+import { CLASS, ID, attributeOf, bare } from "./kinds.js";
 import { WILD } from "./sym.js";
 
 export interface VendorState {
@@ -54,6 +55,44 @@ const CLASS_PREFIXES: Record<string, string[]> = {
   "react-select": ["react-select"],
   "react-modal": ["ReactModal"],
   sonner: ["sonner-"],
+  "@stripe/stripe-js": ["StripeElement", "__PrivateStripeElement"],
+  "@stripe/react-stripe-js": ["StripeElement", "__PrivateStripeElement"],
+  "react-google-recaptcha": ["g-recaptcha", "grecaptcha-"],
+};
+
+/**
+ * Prefixes of the ids libraries generate, mostly so that a label or an ARIA attribute can
+ * point at an element. A name that ends in `*` stands for every package that starts so. The
+ * class prefixes above hold for ids as well: `#react-select-2-input`, `#headlessui-menu-1`.
+ */
+const ID_PREFIXES: Record<string, string[]> = {
+  "@mui/material": ["mui-"],
+  "@mui/x-date-pickers": ["mui-"],
+  "@radix-ui/*": ["radix-"],
+  "radix-ui": ["radix-"],
+  "radix-vue": ["radix-"],
+  "reka-ui": ["reka-"],
+  downshift: ["downshift-"],
+  "@reach/*": ["reach-"],
+  "@stripe/stripe-js": ["Field-"],
+  "@stripe/react-stripe-js": ["Field-"],
+  "react-google-recaptcha": ["g-recaptcha", "recaptcha-"],
+};
+
+/** Stripe's frames, and the card fields inside them. */
+const STRIPE_NAMES = [
+  "__privateStripe",
+  "cardnumber",
+  "exp-date",
+  "cvc",
+  "postal",
+];
+
+/** Prefixes of the `name` of the frames and fields a library renders. */
+const NAME_PREFIXES: Record<string, string[]> = {
+  "@stripe/stripe-js": STRIPE_NAMES,
+  "@stripe/react-stripe-js": STRIPE_NAMES,
+  "react-google-recaptcha": ["g-recaptcha-response"],
 };
 
 /** Ids of the element a framework mounts the app in. */
@@ -102,6 +141,8 @@ export class Vendor {
   /** The state holds answers the stored one did not. */
   dirty = false;
   private prefixes: string[];
+  private idPrefixes: string[];
+  private namePrefixes: string[];
   private ids: Set<string>;
   private names: Set<string> | undefined;
 
@@ -119,26 +160,43 @@ export class Vendor {
         ? { stamp, answers: { ...stored.answers } }
         : { stamp, answers: {} };
     const installed = new Set(dependencies);
-    this.prefixes = Object.entries(CLASS_PREFIXES)
-      .filter(([name]) => installed.has(name))
-      .flatMap(([, prefixes]) => prefixes);
-    this.ids = new Set(
-      Object.entries(ROOT_IDS)
-        .filter(([name]) => installed.has(name))
-        .flatMap(([, ids]) => ids),
-    );
+    const isInstalled = (name: string) =>
+      name.endsWith("*")
+        ? dependencies.some((dependency) =>
+            dependency.startsWith(name.slice(0, -1)),
+          )
+        : installed.has(name);
+    const of = (table: Record<string, string[]>) => [
+      ...new Set(
+        Object.entries(table)
+          .filter(([name]) => isInstalled(name))
+          .flatMap(([, values]) => values),
+      ),
+    ];
+    this.prefixes = of(CLASS_PREFIXES);
+    this.idPrefixes = [...this.prefixes, ...of(ID_PREFIXES)];
+    this.namePrefixes = of(NAME_PREFIXES);
+    this.ids = new Set(of(ROOT_IDS));
   }
 
-  /** Does a dependency render this class or id? Takes a value with its kind prefix. */
+  /**
+   * Does a dependency render this class, id or field name? Takes a value with its kind
+   * prefix.
+   */
   has(value: string): boolean {
     const kind = value[0];
-    if (kind !== CLASS && kind !== ID) return false;
     const name = bare(value);
-    if (kind === ID && this.ids.has(name)) return true;
-    if (kind === CLASS) {
-      const start = name.startsWith(WILD) ? name.slice(1) : name;
-      if (this.prefixes.some((prefix) => start.startsWith(prefix))) return true;
+    // `[class*="MuiButton"]` asks for `*MuiButton*`: what it names is still the library's
+    const start = name.startsWith(WILD) ? name.slice(1) : name;
+    const starts = (prefixes: string[]) =>
+      prefixes.some((prefix) => start.startsWith(prefix));
+    if (kind !== CLASS && kind !== ID) {
+      return attributeOf(value) === "name" && starts(this.namePrefixes);
     }
+    if (kind === ID && (this.ids.has(name) || starts(this.idPrefixes))) {
+      return true;
+    }
+    if (kind === CLASS && starts(this.prefixes)) return true;
     const known = this.state.answers[value];
     if (known !== undefined) return known;
     const answer = this.lookup(value);

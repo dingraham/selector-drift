@@ -19,6 +19,40 @@ export const TEXT = "\uE004";
 /** Prefix of text a test types in. Never checked: it marks text that is data, not markup. */
 export const DATA = "\uE005";
 
+/**
+ * A selector list (`a, b`) matches what either side matches, so one of them being rendered
+ * is enough. Such a list travels as one value: its alternatives joined by `ANY`, and what one
+ * alternative asks for (`.card .title` asks for two classes) joined by `ALL`.
+ */
+export const ANY = "\uE006";
+export const ALL = "\uE007";
+
+/** The alternatives of a value: one, holding the value itself, unless it is a list. */
+export const alternatives = (value: string): string[][] =>
+  value.includes(ANY)
+    ? value.split(ANY).map((alternative) => alternative.split(ALL))
+    : [[value]];
+
+/**
+ * What a list of alternatives asks for. An alternative that asks for nothing that can be
+ * checked (`button`, or a part only known at runtime) is passed over, not taken as a reason to
+ * let the others go: with `.save, button` the class is still looked for.
+ */
+export function anyOf(options: string[][]): string[] {
+  const seen = new Set<string>();
+  const kept: string[] = [];
+  for (const option of options) {
+    if (!option.length) continue;
+    const joined = [...new Set(option)].sort().join(ALL);
+    if (!seen.has(joined)) {
+      seen.add(joined);
+      kept.push(joined);
+    }
+  }
+  if (!kept.length) return [];
+  return kept.length === 1 ? kept[0]!.split(ALL) : [kept.join(ANY)];
+}
+
 export type Kind = "test-id" | "id" | "class" | "name" | "text";
 
 /** What happens when a selector of some kind isn't found. */
@@ -98,6 +132,12 @@ const NAMED_VALUE = /^(data-test-[^=\s]+)=([\s\S]*)$/;
 
 /** How a value is written in reports and in config: `#save`, `.menu`, `[name="email"]`. */
 export function show(value: string): string {
+  // A list of alternatives: `.a | .b`, and `.card + .title | #b` where one asks for two
+  if (value.includes(ANY)) {
+    return alternatives(value)
+      .map((option) => option.map(show).join(" + "))
+      .join(" | ");
+  }
   const text = bare(value).replaceAll(WILD, "*");
   if (!isMarked(value) && text.startsWith(NAMED)) {
     const named = NAMED_VALUE.exec(text);

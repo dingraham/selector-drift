@@ -32,12 +32,43 @@ export function formatReport(
 
   const { stats } = result;
   const lines: string[] = [];
+  // A selector that is not found is one selector, however many tests use it
+  const distinct = (findings: Finding[]) =>
+    new Set(findings.map((finding) => `${finding.kind} ${finding.selector}`))
+      .size;
+  const missingSelectors = distinct(result.missing);
+  const warnedSelectors = distinct(result.warnings);
+  const places = (findings: Finding[], selectors: number) =>
+    findings.length === selectors
+      ? ""
+      : `, in ${plural(findings.length, "place")}`;
+
+  if (result.unparsed.length) {
+    lines.push(
+      red(
+        bold(
+          `✖ ${plural(result.unparsed.length, "test file")} could not be read, so ${result.unparsed.length === 1 ? "its" : "their"} selectors were not checked`,
+        ),
+      ),
+      "",
+    );
+    for (const file of result.unparsed) {
+      lines.push(`  ${cyan(`${file.file}:${file.line}`)}  ${file.message}`);
+    }
+    lines.push(
+      "",
+      dim(
+        '  Fix the syntax error, or leave a file that is not a test out with "exclude".',
+      ),
+      "",
+    );
+  }
 
   if (result.missing.length) {
     lines.push(
       red(
         bold(
-          `✖ ${plural(result.missing.length, "selector")} used in tests but not found in source`,
+          `✖ ${plural(missingSelectors, "selector")} used in tests but not found in source${places(result.missing, missingSelectors)}`,
         ),
       ),
       "",
@@ -82,19 +113,38 @@ export function formatReport(
       dim('  and check that "attributes" names the attribute you use.'),
       "",
     );
+  } else if (stats.selectors === 0) {
+    // Nothing failed because nothing could be looked for: not the same as all being well
+    lines.push(
+      yellow(
+        `⚠ ${plural(stats.uses, "selector use")} found in your tests, and none could be checked.`,
+      ),
+      dim(
+        stats.skipped
+          ? "  Their values only exist at runtime. --verbose lists them; a helper the check"
+          : '  Every one is covered by "ignore" in the config.',
+      ),
+      ...(stats.skipped
+        ? [
+            dim(
+              '  cannot follow can be described under "helpers" in the config.',
+            ),
+          ]
+        : []),
+      "",
+    );
   } else if (result.warnings.length) {
-    const unfound = new Set(
-      result.warnings.map((finding) => `${finding.kind} ${finding.selector}`),
-    ).size;
     lines.push(
       green(
-        `✔ ${(stats.selectors - unfound).toLocaleString("en-US")} of ${plural(stats.selectors, "selector")} found in source`,
+        `✔ ${(stats.selectors - warnedSelectors).toLocaleString("en-US")} of ${plural(stats.selectors, "selector")} found in source`,
       ),
       "",
     );
   } else {
     lines.push(
-      green(`✔ All ${plural(stats.selectors, "selector")} found in source`),
+      green(
+        `✔ All ${plural(stats.selectors, "selector")} ${result.unparsed.length ? "of the other test files " : ""}found in source`,
+      ),
       "",
     );
   }
@@ -103,22 +153,19 @@ export function formatReport(
     const kinds = [...new Set(result.warnings.map((finding) => finding.kind))];
     lines.push(
       yellow(
-        `⚠ ${plural(result.warnings.length, "selector")} not found in source (${kinds.join(", ")}: set to warn)`,
+        `⚠ ${plural(warnedSelectors, "selector")} not found in source${places(result.warnings, warnedSelectors)} (${kinds.join(", ")}: set to warn)`,
       ),
       "",
     );
     const shown = options.verbose
       ? result.warnings
       : result.warnings.slice(0, WARNINGS_SHOWN);
-    const places = shown.map(
+    const where = shown.map(
       (finding) => `${finding.file}:${finding.line}:${finding.column}`,
     );
-    const width = Math.min(
-      60,
-      Math.max(...places.map((place) => place.length)),
-    );
+    const width = Math.min(60, Math.max(...where.map((place) => place.length)));
     shown.forEach((finding, index) => {
-      lines.push(`  ${cyan(places[index]!.padEnd(width))}  ${named(finding)}`);
+      lines.push(`  ${cyan(where[index]!.padEnd(width))}  ${named(finding)}`);
     });
     if (shown.length < result.warnings.length) {
       lines.push(
@@ -174,7 +221,7 @@ export function formatReport(
   if (options.verbose && result.skipped.length) {
     lines.push(
       yellow(
-        `Skipped (${result.skipped.length}): fully dynamic, could not be checked`,
+        `Skipped (${result.skipped.length}): only known at runtime, could not be checked`,
       ),
     );
     for (const site of result.skipped) {
@@ -204,14 +251,17 @@ export function formatReport(
       `${plural(stats.uses, "selector use")} in ${plural(stats.testFiles, "test file")} ` +
         `(${result.detected.tests}), ${plural(stats.sourceFiles, "source file")} (${result.detected.source})`,
     ),
+    // Selectors, each counted once; what was skipped or ignored are uses, as no selector
+    // came of them
     dim(
-      `${matchedTotal.toLocaleString("en-US")} matched ` +
+      `${plural(stats.selectors, "selector")}: ${matchedTotal.toLocaleString("en-US")} matched ` +
         `(${stats.matched.exact} exact, ${stats.matched.pattern} pattern, ${stats.matched.loose} loose)` +
-        ` · ${stats.missing} missing` +
-        (stats.warnings ? ` · ${plural(stats.warnings, "warning")}` : "") +
-        ` · ${stats.skipped} skipped` +
+        ` · ${missingSelectors} missing` +
+        (warnedSelectors ? ` · ${plural(warnedSelectors, "warning")}` : "") +
+        ` · ${plural(stats.skipped, "use")} skipped` +
         (stats.ignored ? ` · ${stats.ignored} ignored` : "") +
-        (!options.verbose && stats.skipped ? " (--verbose to list)" : ""),
+        (!options.verbose && stats.skipped ? " (--verbose to list)" : "") +
+        (stats.unparsed ? ` · ${plural(stats.unparsed, "file")} not read` : ""),
     ),
     ...(stats.unused && !unusedIsError && !options.verbose
       ? [

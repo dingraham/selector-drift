@@ -45,10 +45,9 @@ describe("css selectors", () => {
       "#login",
       '[name="email"]',
     ]);
+    // A list is satisfied by either side: the first asks for two things, the second for one
     expect(asks('[data-test="save"].primary, [data-testid=cancel]')).toEqual([
-      ".primary",
-      "cancel",
-      "save",
+      "save + .primary | cancel",
     ]);
   });
 
@@ -101,7 +100,8 @@ describe("css selectors", () => {
 
   it("looks inside pseudo-classes that take selectors, but not inside negations", () => {
     expect(asks(".card:has(.badge)")).toEqual([".badge", ".card"]);
-    expect(asks(":is(.a, .b) > :where(#c)")).toEqual(["#c", ".a", ".b"]);
+    // Of a list, one alternative is enough
+    expect(asks(":is(.a, .b) > :where(#c)")).toEqual(["#c", ".a | .b"]);
     expect(asks(".row:not(.hidden):not([data-test='gone'])")).toEqual([".row"]);
     expect(asks("li:nth-child(2 of .item)")).toEqual([".item"]);
     expect(asks('.a[data-test!="x"]')).toEqual([".a"]);
@@ -167,7 +167,7 @@ describe("xpath", () => {
     expect(asks('//li[not(contains(@class, "hidden"))]')).toEqual([]);
     expect(asks('//a[@id != "x"]')).toEqual([]);
     expect(asks('//button[text()="Save.now #1"]')).toEqual([]);
-    expect(asks('//*[@id="a" or @id="b"]')).toEqual(["#a", "#b"]);
+    expect(asks('//*[@id="a" or @id="b"]')).toEqual(["#a | #b"]);
   });
 });
 
@@ -301,13 +301,17 @@ describe("text", () => {
   it("reads text tests in xpath", () => {
     expect(says('//button[text()="Save"]')).toEqual(['"Save"']);
     expect(says("//a[contains(text(), 'Sign in')]")).toEqual(['"Sign in"']);
-    expect(says('//h1[normalize-space()="Your cart"]')).toEqual(['"Your cart"']);
+    expect(says('//h1[normalize-space()="Your cart"]')).toEqual([
+      '"Your cart"',
+    ]);
     expect(says('//span[contains(., "items left")]')).toEqual(['"items left"']);
     expect(says('//li[not(text()="Gone")]')).toEqual([]);
   });
 
   it("treats attributes a user reads as text", () => {
-    expect(says('[placeholder="Search products"]')).toEqual(['"Search products"']);
+    expect(says('[placeholder="Search products"]')).toEqual([
+      '"Search products"',
+    ]);
     expect(says('[aria-label="Close"]')).toEqual(['"Close"']);
     expect(says('//img[@alt="Company logo"]')).toEqual(['"Company logo"']);
   });

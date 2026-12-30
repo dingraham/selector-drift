@@ -5,15 +5,32 @@ import path from "node:path";
 const SKIP_DIRS = new Set([
   "node_modules",
   ".git",
-  "dist",
-  "build",
-  "coverage",
   ".next",
   ".nuxt",
   ".output",
   ".angular",
   ".cache",
   ".turbo",
+]);
+
+/**
+ * What a build leaves behind. These are only skipped where a build would put them: at the
+ * root, or next to the file that makes a directory a package. Further down the same names are
+ * the app's own (`src/features/build`, `src/pages/coverage`), and skipping those would hide
+ * what they render.
+ */
+const OUTPUT_DIRS = new Set(["dist", "build", "coverage"]);
+const PACKAGE_FILES = new Set([
+  "package.json",
+  "angular.json",
+  "project.json",
+  "build.gradle",
+  "build.gradle.kts",
+  "pom.xml",
+  "pyproject.toml",
+  "setup.py",
+  "Cargo.toml",
+  "pubspec.yaml",
 ]);
 
 export interface FileEntry {
@@ -109,10 +126,15 @@ export function listFiles(
     } catch {
       return; // base directory doesn't exist in this project
     }
+    const isPackage =
+      relDir === "" || dirents.some((dirent) => PACKAGE_FILES.has(dirent.name));
     for (const dirent of dirents) {
       const rel = relDir ? `${relDir}/${dirent.name}` : dirent.name;
       if (dirent.isDirectory()) {
-        if (!SKIP_DIRS.has(dirent.name)) walk(rel);
+        const skipped =
+          SKIP_DIRS.has(dirent.name) ||
+          (isPackage && OUTPUT_DIRS.has(dirent.name));
+        if (!skipped) walk(rel);
       } else if (dirent.isFile() && isIncluded(rel) && !isExcluded(rel)) {
         const abs = path.join(cwd, rel);
         const stat = statSync(abs);

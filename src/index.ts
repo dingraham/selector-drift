@@ -1,5 +1,11 @@
 export { check, TimeBudgetError, VERSION } from "./check.js";
-export type { CheckOptions, CheckResult, Finding, UseSite } from "./check.js";
+export type {
+  CheckOptions,
+  CheckResult,
+  Finding,
+  Unparsed,
+  UseSite,
+} from "./check.js";
 export { defineConfig, ConfigError } from "./config.js";
 export type { Config, UnusedMode } from "./config.js";
 export type { Kind, Level, Levels } from "./kinds.js";

@@ -42,7 +42,7 @@ describe("selenium + angular fixture", () => {
       line: 8,
     });
     expect(result.skipped.map((s) => s.code)).toEqual(["byTest(label)"]);
-    expect(result.stats.matched).toEqual({ exact: 11, pattern: 4, loose: 1 });
+    expect(result.stats.matched).toEqual({ exact: 10, pattern: 3, loose: 1 });
   });
 });
 

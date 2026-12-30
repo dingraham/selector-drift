@@ -38,27 +38,106 @@ const test = (pattern: Compiled, value: string) =>
   (pattern.regex ? pattern.regex.test(value) : true);
 
 /**
- * True if two wildcard patterns plausibly describe the same composed value. Plain glob
- * intersection is too permissive (`bg-*` intersects `*-anything`), so the static ends of
- * both patterns have to line up.
+ * Could one value satisfy both patterns? `row-*` and `*-cell` can (`row-1-cell`);
+ * `user-*-name` and `user-*-email` cannot, and neither can `a-*-z` and `b-*-z`.
  */
-export function patternsOverlap(a: string, b: string): boolean {
+export function intersects(a: string, b: string): boolean {
+  const width = b.length + 1;
+  // Each pair of positions is tried once
+  const tried = new Uint8Array((a.length + 1) * width);
+  const from = (i: number, j: number): boolean => {
+    if (i === a.length && j === b.length) return true;
+    const key = i * width + j;
+    if (tried[key]) return false;
+    tried[key] = 1;
+    // A wildcard stands for nothing, or takes whatever comes next on the other side
+    if (a[i] === WILD)
+      return from(i + 1, j) || (j < b.length && from(i, j + 1));
+    if (b[j] === WILD)
+      return from(i, j + 1) || (i < a.length && from(i + 1, j));
+    return i < a.length && j < b.length && a[i] === b[j] && from(i + 1, j + 1);
+  };
+  return from(0, 0);
+}
+
+/** The two patterns without their kind, or nothing when they are of different kinds. */
+function sameKind(a: string, b: string): [string, string] | undefined {
   // A class pattern says nothing about ids or test ids
-  if (isMarked(a) || isMarked(b)) {
-    const prefix = prefixOf(a);
-    if (prefix !== prefixOf(b)) return false;
-    a = a.slice(prefix.length);
-    b = b.slice(prefix.length);
-  }
+  if (!isMarked(a) && !isMarked(b)) return [a, b];
+  const prefix = prefixOf(a);
+  return prefix === prefixOf(b)
+    ? [a.slice(prefix.length), b.slice(prefix.length)]
+    : undefined;
+}
+
+/** Do the patterns know the same end of the value: both how it starts, or how it ends? */
+function aligned(a: string, b: string): boolean {
   const suffixA = a.slice(a.lastIndexOf(WILD) + 1);
   const suffixB = b.slice(b.lastIndexOf(WILD) + 1);
-  if (suffixA && suffixB)
-    return suffixA.endsWith(suffixB) || suffixB.endsWith(suffixA);
+  if (suffixA && suffixB) return true;
   const prefixA = a.slice(0, a.indexOf(WILD));
   const prefixB = b.slice(0, b.indexOf(WILD));
-  if (prefixA && prefixB)
-    return prefixA.startsWith(prefixB) || prefixB.startsWith(prefixA);
-  return false;
+  return prefixA !== "" && prefixB !== "";
+}
+
+/**
+ * True if two wildcard patterns describe the same composed value: a value can satisfy both,
+ * and both say how it starts, or how it ends. That one value could satisfy both is not enough
+ * on its own (`bg-*` and `*-anything` share `bg-anything`, and nothing else in common).
+ */
+export function patternsOverlap(a: string, b: string): boolean {
+  const kinds = sameKind(a, b);
+  return (
+    kinds !== undefined &&
+    aligned(kinds[0], kinds[1]) &&
+    intersects(kinds[0], kinds[1])
+  );
+}
+
+const SEPARATOR = /[-_.:]/;
+
+/**
+ * What would have to fill the gap of a composed attribute for a selector to match it, when
+ * the two know opposite ends of the value: for `user-*` against `*-item` that is `user`,
+ * for `*-drawer` against `panel-*` it is `drawer`. Nothing when they don't have that shape.
+ */
+function gapFills(selector: string, pattern: string): string[] {
+  const asked = selector.split(WILD);
+  const composed = pattern.split(WILD);
+  if (asked.length !== 2 || composed.length !== 2) return [];
+  const [start, end] = asked as [string, string];
+  const [head, tail] = composed as [string, string];
+  const fills: string[] = [];
+  if (start && !end && !head && tail) {
+    fills.push(start);
+    // The hyphen between the two is written by both
+    const last = start[start.length - 1]!;
+    if (SEPARATOR.test(last) && tail.startsWith(last)) {
+      fills.push(start.slice(0, -1));
+    }
+  } else if (!start && end && head && !tail) {
+    fills.push(end);
+    if (SEPARATOR.test(end[0]!) && head.endsWith(end[0]!)) {
+      fills.push(end.slice(1));
+    }
+  }
+  return fills.filter((fill) => fill.length > 1);
+}
+
+/**
+ * Would an attribute composed as `pattern` satisfy a wildcard selector? It does when every
+ * value it can take matches (`*item*` and `menu-item-*`), or when the two describe the same
+ * end of the value.
+ */
+function satisfies(
+  pattern: string,
+  selector: string,
+  compiled: Compiled,
+): boolean {
+  return (
+    isMarked(pattern) === isMarked(selector) &&
+    (test(compiled, pattern) || patternsOverlap(selector, pattern))
+  );
 }
 
 /**
@@ -215,10 +294,14 @@ export class Corpus {
         }
       });
     }
+    // A composed attribute is in use when a selector would be matched by it
+    const compiledWildcards = [...wildcards].map(
+      (selector) => [selector, compile(selector)] as const,
+    );
     for (const pattern of this.patterns.keys()) {
       if (usedPatterns.has(pattern)) continue;
-      for (const selector of wildcards) {
-        if (patternsOverlap(selector, pattern)) {
+      for (const [selector, compiled] of compiledWildcards) {
+        if (satisfies(pattern, selector, compiled)) {
           usedPatterns.add(pattern);
           break;
         }
@@ -281,20 +364,35 @@ export class Corpus {
     const marked = isMarked(selector);
     for (const value of this.exact.keys())
       if (isMarked(value) === marked && test(compiled, value)) return "pattern";
-    for (const pattern of this.patterns.keys())
-      if (patternsOverlap(selector, pattern)) return "pattern";
+    for (const pattern of this.patterns.keys()) {
+      if (satisfies(pattern, selector, compiled)) return "pattern";
+    }
+    // `[data-test^="user-"]` and an attribute composed as `${kind}-item`: neither shows the
+    // other to be there, but a `user` written somewhere in source may well be the `kind`
+    if (this.loose.size) {
+      for (const pattern of this.patterns.keys()) {
+        const kinds = sameKind(selector, pattern);
+        if (
+          kinds &&
+          gapFills(kinds[0], kinds[1]).some((fill) => this.loose.has(fill))
+        ) {
+          return "loose";
+        }
+      }
+    }
     for (const value of this.loose) if (test(compiled, value)) return "loose";
     for (const pattern of this.loosePatterns.keys()) {
-      if (patternsOverlap(selector, pattern)) return "loose";
+      if (satisfies(pattern, selector, compiled)) return "loose";
     }
     if (!marked) return null;
+    // Strings found anywhere in source carry no kind: an id or a class may be any of them
     const plain = bare(selector);
     const plainCompiled = compile(plain);
     for (const value of this.loose) {
       if (!isMarked(value) && test(plainCompiled, value)) return "loose";
     }
     for (const pattern of this.loosePatterns.keys()) {
-      if (!isMarked(pattern) && patternsOverlap(plain, pattern)) return "loose";
+      if (satisfies(pattern, plain, plainCompiled)) return "loose";
     }
     return null;
   }
@@ -307,10 +405,8 @@ export class Corpus {
     if (selector.includes(WILD)) return undefined;
     const prefix = prefixOf(selector);
     const marked = prefix !== "";
-    const limit = Math.max(
-      2,
-      Math.floor((selector.length - prefix.length) / 3),
-    );
+    const limit = typoLimit(selector.length - prefix.length);
+    if (!limit) return undefined;
     let best: { value: string; distance: number } | undefined;
     for (const candidate of this.exact.keys()) {
       if (Math.abs(candidate.length - selector.length) > limit) continue;
@@ -334,7 +430,8 @@ export class Corpus {
     name: string,
   ): { value: string; location: Location } | undefined {
     // What `data-test-` and `=` add to every name says nothing about how alike two are
-    const limit = Math.max(2, Math.ceil((name.length - 11) / 3));
+    const limit = typoLimit(name.length - 11);
+    if (!limit) return undefined;
     let best:
       { value: string; distance: number; location: Location } | undefined;
     const consider = (candidate: string, location: Location) => {
@@ -359,6 +456,13 @@ export class Corpus {
     return best && { value: best.value, location: best.location };
   }
 }
+
+/**
+ * How many edits still make a slip of the pen: a third of the name. Two edits turn `ok` into
+ * any other two letters, so a name of up to three letters gets no suggestion at all.
+ */
+const typoLimit = (length: number) =>
+  length <= 3 ? 0 : length <= 5 ? 1 : Math.ceil(length / 3);
 
 const NAME_ONLY = new RegExp(`^(data-test-[^=${WILD}]+=)${WILD}$`);
 

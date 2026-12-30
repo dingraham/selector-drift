@@ -11,15 +11,18 @@ import path from "node:path";
 import type { SourceFacts } from "./extract-source.js";
 import type { TestFacts } from "./extract-tests.js";
 import type { FileEntry } from "./files.js";
+import type { ModuleFacts } from "./sym.js";
 
 /** Bump when the shape or meaning of cached facts changes. */
-const FORMAT = 1;
+const FORMAT = 2;
 
 interface Entry {
   m: number;
   s: number;
   t?: TestFacts;
   src?: SourceFacts;
+  /** The declarations of a file that is only read to follow an import into. */
+  mod?: ModuleFacts;
 }
 
 interface CacheFile {
@@ -101,7 +104,28 @@ export class Cache {
   }
 
   setSource(entry: FileEntry, facts: SourceFacts) {
-    this.entries[entry.rel] = { m: entry.mtime, s: entry.size, src: facts };
+    // What an import learned of the same file stays with it
+    const mod = this.current(entry)?.mod;
+    this.entries[entry.rel] = {
+      m: entry.mtime,
+      s: entry.size,
+      src: facts,
+      ...(mod && { mod }),
+    };
+    this.dirty = true;
+  }
+
+  /** The declarations of a file an import led to. It may be a source file as well. */
+  getModule(entry: FileEntry): ModuleFacts | undefined {
+    this.seen.add(entry.rel);
+    return this.current(entry)?.mod;
+  }
+
+  setModule(entry: FileEntry, facts: ModuleFacts) {
+    const stored = this.current(entry);
+    if (stored) stored.mod = facts;
+    else
+      this.entries[entry.rel] = { m: entry.mtime, s: entry.size, mod: facts };
     this.dirty = true;
   }
 
@@ -132,12 +156,18 @@ export class Cache {
     this.dirty = true;
   }
 
-  save() {
+  /**
+   * `complete` says every file of the project was looked at, so an entry for a file that
+   * wasn't is of a file that is gone. A run that was cut short keeps them all.
+   */
+  save(complete = true) {
     if (!this.file) return;
-    for (const rel of Object.keys(this.entries)) {
-      if (!this.seen.has(rel)) {
-        delete this.entries[rel];
-        this.dirty = true;
+    if (complete) {
+      for (const rel of Object.keys(this.entries)) {
+        if (!this.seen.has(rel)) {
+          delete this.entries[rel];
+          this.dirty = true;
+        }
       }
     }
     if (!this.dirty) return;

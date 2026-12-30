@@ -685,14 +685,17 @@ function objects(
       // `h(` is Vue's and Preact's; `this.h(` and `graph(` are something else
       if (match[0][0] === "h" && (before === 46 || before === 36)) continue;
       const paren = match.index + match[0].length - 1;
-      const end = closing(text, paren);
-      if (end === -1) continue;
-      // The tag or the target comes first, the attributes right after
+      // The tag or the target comes first, the attributes right after. Where the call ends
+      // is not looked for: the children of a render function can run for pages
+      const limit = Math.min(text.length, paren + 4000);
       let at = paren + 1;
-      for (let argument = 0; argument < 3 && at < end - 1; argument++) {
+      for (let argument = 0; argument < 3 && at < limit; argument++) {
         while (isSpaceCode(text.charCodeAt(at))) at++;
         if (text[at] === "{") read(text, at, match.index);
-        at = valueEnd(text, at, end - 1) + 1;
+        const stop = valueEnd(text, at, limit);
+        // Anything but a comma closes the call
+        if (text[stop] !== ",") break;
+        at = stop + 1;
       }
     }
   }
@@ -794,6 +797,139 @@ function classes(text: string, emit: KindEmit) {
  * `style` says the file is a stylesheet; `markup` that it is HTML or a template language
  * (where `id=save` needs no quotes) and not a script.
  */
+// ---------------------------------------------------------------------------
+// Server-side form helpers
+// ---------------------------------------------------------------------------
+
+/** Rails: `f.text_field :email`, `form.select :role`, `f.label :email`. */
+const RAILS_FIELD =
+  /\b[a-z_]\w*\.([a-z_]+_field|text_area|rich_text_area|check_box|radio_button|(?:[a-z_]+_)?select|label|input|association)\s*\(?\s*:([a-z_]\w*)/g;
+/** Rails: `text_field_tag :q`, `check_box_tag 'accept'`. */
+const RAILS_TAG =
+  /\b(?:[a-z_]+_field|text_area|check_box|radio_button|select|label)_tag\s*\(?\s*(?::([a-z_]\w*)|(['"])([\w[\]-]+)\2)/g;
+/** Rails: `form_for @user`, `simple_form_for [:admin, @user]`. */
+const RAILS_FORM =
+  /\b(?:simple_|semantic_|bootstrap_)?form_for\s*\(?\s*(?:\[[^\]\n]*,\s*)?[@:]?([a-z_]\w*)/g;
+/** Django, Jinja and Twig: what stands between `{{ }}` or `{% %}`. */
+const TEMPLATE_TAG = /\{[{%]([^\n]{0,300}?)[}%]\}/g;
+/** `form.email`, `login_form.email.label_tag`, `form_row(signupForm.email)`. */
+const FORM_FIELD = /\b[A-Za-z_]*form[A-Za-z_]*\.([a-z_]\w*)/gi;
+/** What a form has that is not a field. */
+const NOT_A_FIELD =
+  /^(?:as_\w+|errors|non_field_errors|media|fields|visible_fields|hidden_fields|management_form|cleaned_data|instance|is_valid|is_bound|is_multipart|hidden_tag|vars|helper|forms|empty_form|prefix|data)$/;
+/** A form written out whole: `{{ form }}`, `{{ form.as_p }}`, `{{ form|crispy }}`. */
+const WHOLE_FORM =
+  /^\s*(?:[A-Za-z_]*form[A-Za-z_]*\s*(?:\.as_\w+\s*)?(?:\|[^}]*)?$|(?:crispy|bootstrap_form|render_form)\b|for\s+\w+\s+in\s+[A-Za-z_]*form[A-Za-z_]*\s*$)/i;
+/** ASP.NET: `asp-for="Input.Email"`, `Html.TextBoxFor(m => m.Email)`, `Html.TextBox("Email")`. */
+const ASP_FOR = /\basp-for\s*=\s*["']@?(?:Model\.)?([A-Za-z_][\w.]*)["']/g;
+const HTML_FOR =
+  /\bHtml\.\w+For\(\s*\(?\s*\w+\s*\)?\s*=>\s*\w+\.([A-Za-z_][\w.]*)|\bHtml\.(?:TextBox|Password|TextArea|CheckBox|RadioButton|DropDownList|ListBox|Hidden|Editor|Label)\(\s*"([A-Za-z_][\w.]*)"/g;
+/** Laravel Collective: `Form::text('email')`. */
+const LARAVEL_FORM =
+  /\bForm::(?:text|email|password|textarea|select|checkbox|radio|number|date|file|hidden|tel|url|search|label)\(\s*(['"])([\w[\].-]+)\1/g;
+
+/**
+ * A server-side form helper writes the id and the name of its field itself, so no template
+ * holds them. What each one renders:
+ *
+ *   Rails     f.text_field :email           id="user_email"    name="user[email]"
+ *             text_field_tag :q             id="q"             name="q"
+ *             form_for @user                id="new_user" or "edit_user_5", and the classes
+ *   Django    {{ form.email }}              id="id_email"      name="email"
+ *   WTForms   {{ form.email() }}            id="email"         name="email"
+ *   Symfony   {{ form_row(form.email) }}    id="signup_email"  name="signup[email]"
+ *   ASP.NET   asp-for="Input.Email"         id="Input_Email"   name="Input.Email"
+ *   Laravel   Form::text('email')           id="email"         name="email"
+ *
+ * What a Rails or a Symfony form is a form of is not known here, so that part is a wildcard.
+ * A form written out whole (`{{ form.as_p }}`) names no field: its ids are only known to
+ * start the way Django starts them, and its names not at all.
+ */
+function formHelpers(
+  text: string,
+  options: KindOptions,
+  pug: boolean,
+  emit: KindEmit,
+) {
+  const plain = new Map(options.names).get("name");
+  const id = (value: string, offset: number) => {
+    if (options.ids) emit.add(ID + value, offset);
+  };
+  const name = (value: string, offset: number) => {
+    if (plain !== undefined) emit.add(plain + value, offset);
+  };
+
+  if (pug || text.includes("<%")) {
+    for (const match of text.matchAll(RAILS_FIELD)) {
+      const field = match[2]!;
+      // A radio button's id ends with its value: user_plan_pro
+      id(
+        match[1] === "radio_button"
+          ? `${WILD}_${field}_${WILD}`
+          : `${WILD}_${field}`,
+        match.index,
+      );
+      id(field, match.index);
+      name(`${WILD}[${field}]${WILD}`, match.index);
+      name(field, match.index);
+    }
+    for (const match of text.matchAll(RAILS_TAG)) {
+      const field = match[1] ?? match[3]!;
+      // The id of `user[email]` is `user_email`
+      id(field.replace(/\]\[|\[/g, "_").replace(/\]/g, ""), match.index);
+      name(field, match.index);
+    }
+    for (const match of text.matchAll(RAILS_FORM)) {
+      const model = match[1]!;
+      id(`new_${model}`, match.index);
+      id(`edit_${model}_${WILD}`, match.index);
+      if (options.classes) {
+        emit.add(`${CLASS}new_${model}`, match.index);
+        emit.add(`${CLASS}edit_${model}`, match.index);
+      }
+    }
+  }
+
+  if (text.includes("{{") || text.includes("{%")) {
+    for (const tag of text.matchAll(TEMPLATE_TAG)) {
+      const inside = tag[1]!;
+      if (!/form/i.test(inside)) continue;
+      if (WHOLE_FORM.test(inside)) {
+        if (options.ids) emit.loose(`${ID}id_${WILD}`);
+        continue;
+      }
+      for (const match of inside.matchAll(FORM_FIELD)) {
+        const field = match[1]!;
+        if (NOT_A_FIELD.test(field)) continue;
+        const offset = tag.index + match.index;
+        id(`id_${field}`, offset);
+        id(field, offset);
+        id(`${WILD}_${field}`, offset);
+        name(field, offset);
+        name(`${WILD}[${field}]`, offset);
+      }
+    }
+  }
+
+  if (text.includes("asp-for") || text.includes("Html.")) {
+    const model = (path: string, offset: number) => {
+      id(path.replace(/\./g, "_"), offset);
+      name(path, offset);
+    };
+    for (const match of text.matchAll(ASP_FOR)) model(match[1]!, match.index);
+    for (const match of text.matchAll(HTML_FOR)) {
+      model(match[1] ?? match[2]!, match.index);
+    }
+  }
+
+  if (text.includes("Form::")) {
+    for (const match of text.matchAll(LARAVEL_FORM)) {
+      id(match[2]!.replace(/\]\[|\[/g, "_").replace(/\]/g, ""), match.index);
+      name(match[2]!, match.index);
+    }
+  }
+}
+
 export function extractKinds(
   text: string,
   options: KindOptions,
@@ -864,6 +1000,7 @@ export function extractKinds(
       }
     }
   }
+  if (file.markup) formHelpers(text, options, file.pug === true, emit);
   const plain = prefixes.get("name");
   if (plain !== undefined && /register|useField|useController/.test(text)) {
     for (const match of text.matchAll(REGISTERED)) {

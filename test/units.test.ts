@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { cssMatchers, extractAttrValues } from "../src/css.js";
 import { globBase, globToRegex } from "../src/files.js";
-import { editDistance, patternsOverlap } from "../src/match.js";
+import { editDistance, intersects, patternsOverlap } from "../src/match.js";
 import { WILD } from "../src/sym.js";
 
 describe("globs", () => {
@@ -36,7 +36,9 @@ describe("attribute selectors", () => {
       "b",
       `c-${WILD}`,
     ]);
-    expect(values('[data-test$="-d" i]')).toEqual([`${WILD}-d`]);
+    // Matched whatever its casing, so how it is spelt in source is not known
+    expect(values('[data-test$="-d" i]')).toEqual([WILD]);
+    expect(values('[data-test$="-d" s]')).toEqual([`${WILD}-d`]);
     expect(values('[data-test*="e"]')).toEqual([`${WILD}e${WILD}`]);
     expect(values("[data-test]")).toEqual([]);
     expect(values('[data-other="x"]')).toEqual([]);
@@ -48,6 +50,17 @@ describe("matching", () => {
     expect(patternsOverlap(`${WILD}-card`, `${WILD}-card`)).toBe(true);
     expect(patternsOverlap(`row-${WILD}`, `row-${WILD}-cell`)).toBe(true);
     expect(patternsOverlap(`bg-${WILD}`, `${WILD}-anything`)).toBe(false);
+    // Knowing the same end is not enough when the other ends rule each other out
+    expect(patternsOverlap(`a-${WILD}-z`, `b-${WILD}-z`)).toBe(false);
+    expect(patternsOverlap(`row-${WILD}-name`, `row-${WILD}-email`)).toBe(
+      false,
+    );
+    expect(patternsOverlap(`row-${WILD}-cell`, `row-1-${WILD}-cell`)).toBe(
+      true,
+    );
+    expect(intersects(`row-${WILD}`, `${WILD}-cell`)).toBe(true);
+    expect(intersects(`a${WILD}b${WILD}c`, `a${WILD}c${WILD}b`)).toBe(false);
+    expect(intersects(WILD, "")).toBe(true);
   });
 
   it("measures edit distance with a cutoff", () => {

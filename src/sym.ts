@@ -49,11 +49,19 @@ export type Param =
 export const DYN: Sym = { k: "dyn" };
 
 /** The per-file facts the linker needs to resolve names across files. */
+/**
+ * What `const x = require('./x')` imports: whatever the module set `module.exports` to, or
+ * the module's exports as a whole when it never did.
+ */
+export const COMMONJS = "=";
+
 export interface ModuleFacts {
-  /** local name -> [module specifier, imported name | 'default' | '*'] */
+  /** local name -> [module specifier, imported name | 'default' | '*' | COMMONJS] */
   imports: Record<string, [string, string]>;
   /** `export * from '...'` specifiers */
   stars: string[];
+  /** Modules imported for what they do, under no name: `import './commands'`. */
+  bare?: string[];
   /** module-scope declarations */
   decls: Record<string, Sym>;
   /** What each class declared here extends, by class name. */
@@ -106,7 +114,7 @@ const MAX_PRODUCT = 256;
 const MAX_VALUES = 5000;
 /** How many combinations of loop items one use is evaluated for. */
 const MAX_ROWS = 512;
-const EXTENSIONS = [
+export const EXTENSIONS = [
   ".ts",
   ".tsx",
   ".js",
@@ -181,7 +189,10 @@ export class Linker {
   }
 
   /** The declaration `name` refers to as seen from `file`, following imports and aliases. */
-  origin(file: string, name: string): { file: string; name: string } | undefined {
+  origin(
+    file: string,
+    name: string,
+  ): { file: string; name: string } | undefined {
     let found = this.lookup(file, name, 0, false);
     // `export default el`, `const byTest = el`: the name is another name for something else
     for (let hops = 0; found && hops < 8; hops++) {
@@ -194,11 +205,11 @@ export class Linker {
     return found && { file: found.file, name: found.name };
   }
 
-  /** The module `name` is imported from in `file`, when that import could not be followed. */
-  unfollowed(file: string, name: string): string | undefined {
+  /** The import `name` comes from in `file`, when that import could not be followed. */
+  unfollowed(file: string, name: string): [string, string] | undefined {
     const imported = this.facts(file)?.imports[name];
     if (!imported) return undefined;
-    return this.resolveModule(file, imported[0]) ? undefined : imported[0];
+    return this.resolveModule(file, imported[0]) ? undefined : imported;
   }
 
   /**
@@ -278,7 +289,10 @@ export class Linker {
   }
 
   /** The declaration behind `owner.name`, when the owner holds a reference there: `{ el }`. */
-  member(owner: Owner, name: string): { file: string; name: string } | undefined {
+  member(
+    owner: Owner,
+    name: string,
+  ): { file: string; name: string } | undefined {
     const target = owner.sym;
     if (typeof target !== "object") return undefined;
     if (target.k === "ns") {
@@ -375,7 +389,8 @@ export class Linker {
         );
         return;
       }
-      const heads = arg !== undefined ? this.heads(arg, ctx, depth + 1, true) : [];
+      const heads =
+        arg !== undefined ? this.heads(arg, ctx, depth + 1, true) : [];
       for (const element of param.pat) {
         const found = heads.flatMap((head) =>
           isNode(head.sym, "obj")
@@ -683,6 +698,15 @@ export class Linker {
         if (target) {
           if (imported === "*")
             return { sym: { k: "ns" }, file: target, name: "*" };
+          if (imported === COMMONJS) {
+            return (
+              this.lookupExport(target, "default", depth + 1) ?? {
+                sym: { k: "ns" },
+                file: target,
+                name: "*",
+              }
+            );
+          }
           return this.lookupExport(target, imported, depth + 1);
         }
         // A module we can't follow (a package, an alias nothing explains): accept a name

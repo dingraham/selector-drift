@@ -9,6 +9,7 @@
  *               passed through props and variables, so these keep the check from failing on
  *               selectors the app really does render. `--strict` turns this tier off.
  */
+import { sourceWithoutComments } from "./comments.js";
 import { camelCase, namesPattern } from "./css.js";
 import { IGNORE_MARKER } from "./extract-tests.js";
 import { NAMED, bare } from "./kinds.js";
@@ -32,6 +33,13 @@ export interface SourceFacts {
    * are never reported.
    */
   kinds?: string[];
+  /**
+   * Test attributes bound to something the file imports (`data-testid={IDS.save}`), as
+   * [expression, line]: what they render is known once the import is followed.
+   */
+  open?: [string, number][];
+  /** The imports those expressions use: local name -> [module, imported name]. */
+  imports?: Record<string, [string, string]>;
 }
 
 /** What to read besides test attributes, and what sort of file this is. */
@@ -55,8 +63,18 @@ export interface SourceMatchers {
   hostBinding: RegExp;
   /** `setAttribute('data-test', ...)` and `dataset.test = ...`. */
   setAttribute: RegExp;
+  /** `data-test=save`, as HTML allows a value without spaces to be written. */
+  unquotedAttr: RegExp | undefined;
+  /**
+   * The configured names in any casing, and how each is spelt in the config. HTML takes
+   * `data-testId` for `data-testid`, so they are read as the same.
+   */
+  anyCase: RegExp | undefined;
+  spelling: Map<string, string>;
   /** The configured attribute names, in lower case. */
   configured: Set<string>;
+  /** Whether attributes named after their element (`data-test-save`) are read. */
+  shorthand: boolean;
 }
 
 /** Evaluates a bound-attribute expression to the patterns it can produce. */
@@ -70,7 +88,10 @@ export type EvaluatorFactory = (
   constants: Record<string, string[]>,
 ) => ExpressionEvaluator;
 
-export function sourceMatchers(attributes: string[]): SourceMatchers {
+export function sourceMatchers(
+  attributes: string[],
+  shorthand = true,
+): SourceMatchers {
   // `data-testid` is also written `dataTestid` / `dataTestId` when passed as a prop
   const camel = attributes.flatMap((attr) => {
     const name = camelCase(attr);
@@ -88,8 +109,23 @@ export function sourceMatchers(attributes: string[]): SourceMatchers {
   const all = namesPattern([...new Set([...attributes, ...camel])]);
   const bare = namesPattern([...new Set(camel)]);
   const quoted = namesPattern([...new Set([...attributes, ...camel])]);
+  // Only a name with a hyphen in it can be told from a variable when it stands unquoted, or
+  // is written in another casing
+  const hyphenated = attributes.filter((name) => name.includes("-"));
   return {
+    shorthand,
     configured: new Set(attributes.map((name) => name.toLowerCase())),
+    spelling: new Map(hyphenated.map((name) => [name.toLowerCase(), name])),
+    anyCase: hyphenated.length
+      ? new RegExp(namesPattern(hyphenated), "gi")
+      : undefined,
+    // data-test=save, data-test=row-{{id}}, data-test=row-${id}
+    unquotedAttr: hyphenated.length
+      ? new RegExp(
+          `(?<![\\w:@#.\\-\\[$])(?:${namesPattern(hyphenated)})=((?:[^\\s"'=<>\`{}$]|\\$\\{[^}\\n]*\\}|\\{\\{[^}\\n]*\\}\\}|\\$(?!\\{))+)`,
+          "g",
+        )
+      : undefined,
     // data-test="value"
     staticAttr: new RegExp(
       `(?<![\\w:@#.\\-\\[$])(?:${all})\\s*=\\s*(?:"([^"\\n]*)"|'([^'\\n]*)')`,
@@ -143,7 +179,72 @@ export const hasAnchor = (pattern: string) =>
       (run) => run.length >= 3 && (run.match(/[a-z0-9]/gi) ?? []).length >= 2,
     );
 
-const LOOSE_TOKEN = /^[A-Za-z0-9\uE000][\w\uE000-]*$/;
+/** A test id may be written with dots and colons: `user.name`, `form:submit`. */
+const LOOSE_TOKEN = /^[A-Za-z0-9\uE000][\w\uE000.:-]*$/;
+const LOOSE_STRING = /(['"])([A-Za-z0-9][\w.:-]{0,79})\1/g;
+
+/**
+ * Attributes whose value is never handed on to become a test id: what they hold is a keyword
+ * of HTML (`type="submit"`), a class, an address, or code (`@click="save"`, `v-if="open"`,
+ * `[disabled]="saving"`). A string written straight onto one of them is no sign that the app
+ * renders a test attribute of that value. Everything else may be a prop that is passed down.
+ */
+const NOT_PASSED_ON =
+  /^(?:[:@#*([]|v-|(?:class|classname|style|href|src|type|rel|target|method|role|lang|charset|tabindex)$)/i;
+
+/** The name of the attribute a value at `quote` is written straight onto: `name="value"`. */
+function attributeBefore(text: string, quote: number): string | undefined {
+  if (text.charCodeAt(quote - 1) !== 61) return undefined; // =
+  let start = quote - 1;
+  while (start > 0) {
+    const code = text.charCodeAt(start - 1);
+    // What a name is made of, with the marks Vue and Angular put around it
+    if (isAttributeNameCode(code) || ":@#.*()[]".includes(text[start - 1]!)) {
+      start--;
+    } else {
+      break;
+    }
+  }
+  return start < quote - 1 ? text.slice(start, quote - 1) : undefined;
+}
+
+const IMPORT =
+  /\bimport\s+(?:type\s+)?([^'"`;=()]+?)\s+from\s*(['"])([^'"\n]+)\2/g;
+const IDENTIFIER = /(?<![.\w$])[A-Za-z_$][\w$]*/g;
+
+/** What a file imports under which name: local name -> [module, imported name]. */
+function importsOf(text: string): Record<string, [string, string]> {
+  const imports: Record<string, [string, string]> = Object.create(null);
+  for (const match of text.matchAll(IMPORT)) {
+    const clause = match[1]!;
+    const specifier = match[3]!;
+    const named = /\{([^}]*)\}/.exec(clause);
+    for (const part of named?.[1]!.split(",") ?? []) {
+      const name = /^\s*(?:type\s+)?([\w$]+)(?:\s+as\s+([\w$]+))?\s*$/.exec(
+        part,
+      );
+      if (name) imports[name[2] ?? name[1]!] = [specifier, name[1]!];
+    }
+    const namespace = /\*\s+as\s+([\w$]+)/.exec(clause);
+    if (namespace) imports[namespace[1]!] = [specifier, "*"];
+    const byDefault = /^\s*([\w$]+)\s*(?:,|$)/.exec(clause);
+    if (byDefault) imports[byDefault[1]!] = [specifier, "default"];
+  }
+  return imports;
+}
+
+/**
+ * Attributes handed over by a helper: `<button {...testId('save')}>` in JSX and Svelte,
+ * `v-bind="testId('save')"` in Vue.
+ */
+const SPREAD_CALL =
+  /\{\s*\.\.\.\s*([A-Za-z_$][\w$.]*\s*\([^{}()]*\))\s*\}|\bv-bind\s*=\s*"([A-Za-z_$][\w$.]*\s*\([^"()]*\))"/g;
+
+/** One whole `${...}`: a Lit template binding the attribute to an expression. */
+const WHOLE_HOLE = /^\$\{([^{}]*)\}$/;
+
+/** A line that holds a comment and nothing else, in any of the languages read here. */
+const COMMENT_ONLY = /^\s*(?:<!--|\/\/|\/\*|\*|\{\s*\/\*|\{\{!|\{#|<%#|@\*|#)/;
 
 export const templateToPattern = (body: string) =>
   collapse(body.replace(/\$\{[^}]*\}/g, WILD));
@@ -227,6 +328,9 @@ const isAttributeNameCode = (code: number) =>
 const isSpace = (code: number) =>
   code === 32 || code === 9 || code === 10 || code === 13;
 
+/** What comes before an attribute's name when it isn't written on a tag: `'`, `.`, `:`, `(`. */
+const CARRIES_A_NAME = /['"`.:(,]/;
+
 /**
  * Attributes whose name is the test id: `<button data-test-save>`, `data-test-item={{@id}}`.
  * Each is reported as `name=value`, in the notation `NAMED` in kinds.ts describes.
@@ -242,13 +346,19 @@ function namedAttributes(
     at !== -1;
     at = text.indexOf(NAMED, at + NAMED.length)
   ) {
-    // On a tag an attribute follows whitespace; `:data-test-x` is Vue binding one
-    const bound = text.charCodeAt(at - 1) === 58;
-    if (!isSpace(text.charCodeAt(at - (bound ? 2 : 1)))) continue;
     let end = at + NAMED.length;
     while (isAttributeNameCode(text.charCodeAt(end))) end++;
     const name = text.slice(at, end);
     if (name.length === NAMED.length || configured.has(name.toLowerCase())) {
+      continue;
+    }
+    // On a tag an attribute follows whitespace; `:data-test-x` is Vue binding one
+    const bound = text.charCodeAt(at - 1) === 58;
+    if (!isSpace(text.charCodeAt(at - (bound ? 2 : 1)))) {
+      // Named some other way: a key of a props object, `[attr.data-test-x]`,
+      // `v-bind:data-test-x`, `setAttribute('data-test-x', ...)`, `button(data-test-x)` in
+      // Pug. The element has the attribute; what it is set to is not read
+      if (CARRIES_A_NAME.test(text[at - 1] ?? "")) add(`${name}=${WILD}`, at);
       continue;
     }
     if (text[end] !== "=") {
@@ -294,17 +404,29 @@ function readBraces(text: string, index: number): string | undefined {
 }
 
 export function extractSource(
-  text: string,
+  original: string,
   matchers: SourceMatchers,
   makeEvaluator: EvaluatorFactory,
   /** Plain script file (not markup), where `name = 'value'` lines are class fields. */
   isScript = false,
   kindScan?: KindScan,
+  /** The file's path: what counts as a comment depends on the language. */
+  file = "",
 ): SourceFacts {
   const exact = new Map<string, number>();
   const patterns = new Map<string, number>();
   const quiet = new Set<string>();
-  const hasIgnores = text.includes(IGNORE_MARKER);
+  // Markers are comments, so they are looked for before the comments go
+  const hasIgnores = original.includes(IGNORE_MARKER);
+  // What is commented out is not rendered. Offsets and lines stay where they were
+  let text = kindScan?.style ? original : sourceWithoutComments(original, file);
+  if (matchers.anyCase) {
+    text = text.replace(matchers.anyCase, (name) =>
+      matchers.spelling.has(name)
+        ? name
+        : (matchers.spelling.get(name.toLowerCase()) ?? name),
+    );
+  }
   const vacuous = new Set<string>();
   const loose = new Set<string>();
   const loosePatterns = new Set<string>();
@@ -361,17 +483,63 @@ export function extractSource(
       vacuous.add(value);
       return;
     }
-    if (hasIgnores) {
-      // The marker on the attribute's line, or the line above it
-      const line = lineOf(offset);
-      const from = lineStarts![Math.max(0, line - 2)]!;
-      const to = lineStarts![line] ?? text.length;
-      if (text.slice(from, to).includes(IGNORE_MARKER)) quiet.add(value);
-    }
+    if (hasIgnores && hasMarker(offset)) quiet.add(value);
   };
 
+  /** The text of a line, comments included. */
+  const lineText = (line: number) =>
+    original.slice(
+      lineStarts![line - 1]!,
+      lineStarts![line] ?? original.length,
+    );
+  const marksNext = (line: number) => {
+    if (line < 1) return false;
+    const above = lineText(line);
+    return above.includes(IGNORE_MARKER) && COMMENT_ONLY.test(above);
+  };
+  /**
+   * Is the attribute at `offset` marked `selector-drift-ignore`? The marker goes on the
+   * attribute's own line, or on a line of its own above the attribute or above the tag the
+   * attribute is written on. A marker at the end of some other line is about that line.
+   */
+  const hasMarker = (offset: number) => {
+    const line = lineOf(offset);
+    if (lineText(line).includes(IGNORE_MARKER) || marksNext(line - 1)) {
+      return true;
+    }
+    // The tag may have opened lines above: `<button` / `  class="..."` / `  data-test="..."`
+    for (
+      let open = text.lastIndexOf("<", offset);
+      open !== -1 && offset - open < 4000;
+      open = text.lastIndexOf("<", open - 1)
+    ) {
+      if (!/[A-Za-z]/.test(text[open + 1] ?? "")) continue;
+      const first = lineOf(open);
+      return first < line && marksNext(first - 1);
+    }
+    return false;
+  };
+
+  /** Attributes whose value is one `${...}`, read once expressions can be evaluated. */
+  const holes: [string, number][] = [];
+  const addStatic = (value: string, offset: number) => {
+    const hole = WHOLE_HOLE.exec(value);
+    if (hole) holes.push([hole[1]!, offset]);
+    else addAttribute(value, offset);
+  };
   for (const match of text.matchAll(matchers.staticAttr)) {
-    addAttribute(match[1] ?? match[2] ?? "", match.index);
+    addStatic(match[1] ?? match[2] ?? "", match.index);
+  }
+  if (matchers.unquotedAttr) {
+    for (const match of text.matchAll(matchers.unquotedAttr)) {
+      // `<input data-test=save/>`: the slash closes the tag
+      const end = match.index + match[0].length;
+      const value =
+        match[1]!.endsWith("/") && text[end] === ">"
+          ? match[1]!.slice(0, -1)
+          : match[1]!;
+      addStatic(value, match.index);
+    }
   }
   // Only built when the file has an expression to evaluate
   let evaluator: ExpressionEvaluator | undefined;
@@ -380,18 +548,57 @@ export function extractSource(
     return evaluator(expression);
   };
 
+  // An expression that uses something the file imports can only be worked out once the
+  // import is followed: it is kept, with the imports it needs, for the link step
+  let imported: Record<string, [string, string]> | undefined;
+  const open = new Map<string, number>();
+  const needed: Record<string, [string, string]> = Object.create(null);
+  const bound = (expression: string, offset: number) => {
+    let known = true;
+    for (const value of evaluate(expression)) {
+      addAttribute(value, offset);
+      known &&= !value.includes(WILD);
+    }
+    if (known || open.has(expression) || !text.includes("import")) return;
+    imported ??= importsOf(text);
+    let uses = false;
+    for (const [name] of expression.matchAll(IDENTIFIER)) {
+      const from = imported[name];
+      if (from) {
+        needed[name] = from;
+        uses = true;
+      }
+    }
+    if (uses) open.set(expression, lineOf(offset));
+  };
+
+  for (const [expression, offset] of holes) bound(expression, offset);
+  // What a helper hands over is only known where the helper is declared
+  if (text.includes("...") || text.includes("v-bind=")) {
+    for (const match of text.matchAll(SPREAD_CALL)) {
+      const call = match[1] ?? match[2]!;
+      imported ??= importsOf(text);
+      const from = imported[/^[\w$]+/.exec(call)![0]];
+      if (!from) continue;
+      for (const [name] of call.matchAll(IDENTIFIER)) {
+        if (imported[name]) needed[name] = imported[name];
+      }
+      for (const attribute of matchers.configured) {
+        const expression = `(${call})[${JSON.stringify(attribute)}]`;
+        if (!open.has(expression)) open.set(expression, lineOf(match.index));
+      }
+    }
+  }
   for (const match of text.matchAll(matchers.boundAttr)) {
-    for (const value of evaluate(match[1] ?? match[2] ?? ""))
-      addAttribute(value, match.index);
+    bound(match[1] ?? match[2] ?? "", match.index);
   }
   for (const match of text.matchAll(matchers.jsxAttr)) {
     const expression = readBraces(text, match.index + match[0].length - 1);
     if (expression === undefined) continue;
-    for (const value of evaluate(expression)) addAttribute(value, match.index);
+    bound(expression, match.index);
   }
   for (const match of text.matchAll(matchers.angularBound)) {
-    for (const value of evaluate(match[1] ?? match[2] ?? ""))
-      addAttribute(value, match.index);
+    bound(match[1] ?? match[2] ?? "", match.index);
   }
   for (const match of text.matchAll(matchers.angularStatic)) {
     addAttribute(match[1] ?? match[2] ?? "", match.index);
@@ -411,11 +618,13 @@ export function extractSource(
     }
   }
 
-  if (text.includes(NAMED)) {
+  if (matchers.shorthand && text.includes(NAMED)) {
     namedAttributes(text, matchers.configured, evaluate, addAttribute);
   }
 
-  for (const match of text.matchAll(/(['"])([A-Za-z0-9][\w-]{0,79})\1/g)) {
+  for (const match of text.matchAll(LOOSE_STRING)) {
+    const attribute = attributeBefore(text, match.index);
+    if (attribute !== undefined && NOT_PASSED_ON.test(attribute)) continue;
     loose.add(match[2]!);
   }
   for (const match of text.matchAll(/`([^`\n]{1,200})`/g)) {
@@ -436,5 +645,6 @@ export function extractSource(
     loose: [...loose],
     loosePatterns: [...loosePatterns],
     ...(kinds.size && { kinds: [...kinds] }),
+    ...(open.size && { open: [...open], imports: needed }),
   };
 }

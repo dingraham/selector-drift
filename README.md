@@ -34,7 +34,7 @@ fails the commit that broke them:
       did you mean "login-submit-button"? (src/components/LoginForm.tsx:9)
 
 412 selector uses in 38 test files (playwright), 1,204 source files (react)
-406 matched (367 exact, 31 pattern, 8 loose) · 1 missing · 5 skipped
+187 selectors: 186 matched (164 exact, 17 pattern, 5 loose) · 1 missing · 5 uses skipped (--verbose to list)
 Done in 84ms (1,240 cached, 2 analysed)
 ```
 
@@ -89,8 +89,9 @@ What is picked up depends on your stack.
 ### Playwright
 
 Detected when `@playwright/test` or `playwright` is in `package.json`. Test files come from
-[`testDir`][pw-testdir] in `playwright.config` (without one: `tests/`, `e2e/` and `playwright/`),
-and a custom [`testIdAttribute`][pw-testid] is [picked up too](#test-attributes).
+[`testDir`][pw-testdir] in `playwright.config`, each project's included (without one: `tests/`,
+`e2e/` and `playwright/`), and a custom [`testIdAttribute`][pw-testid] is
+[picked up too](#test-attributes).
 
 | In your test                                                                                                                           | Checked as                                                  |
 | -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
@@ -217,19 +218,22 @@ Findings come first, as in the example at the top. Warnings and a summary follow
   e2e/filters.spec.ts:9:21  text "Archive all"
 
 24 selector uses in 5 test files (playwright), 6 source files (react)
-21 matched (14 exact, 4 pattern, 3 loose) · 2 missing · 1 warning · 1 skipped (--verbose to list)
+19 selectors: 16 matched (11 exact, 4 pattern, 1 loose) · 2 missing · 1 warning · 1 use skipped (--verbose to list)
 2 test attributes in source not selected by any test (--verbose to list)
 Done in 31ms (9 cached, 2 analysed)
 ```
 
 | In the report                                | What it means                                                                                                                                         |
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `✖ … not found in source`                    | Selectors that no source file renders. These fail the check                                                                                           |
+| `✖ … could not be read`                      | Test files with a syntax error. Their selectors were not checked, so the check fails. Leave a file that is not a test out with [`exclude`](#exclude)  |
+| `✖ … not found in source`                    | Selectors that no source file renders. These fail the check. `in 5 places` is added when one is used more than once                                   |
 | `⚠ … not found in source`                    | The same, for a [kind set to `warn`](#selector-kinds): reported, never fails. The first 10 are listed, and [`--verbose`](#cli-verbose) lists them all |
+| `⚠ … none could be checked`                  | Every use was skipped or ignored, so the run passed without verifying anything                                                                        |
 | `selector uses`                              | Places in your tests where a selector is used                                                                                                         |
+| `selectors`                                  | The different selectors those places ask for, each counted once. `matched`, `missing` and `warning` add up to it                                      |
 | `(playwright)`, `(react)`                    | What was [detected](#what-is-supported). `custom` when you set [`tests`](#tests) or [`source`](#source)                                               |
 | `exact`, `pattern`, `loose`                  | [How each match was made](#how-a-match-is-decided)                                                                                                    |
-| `skipped`                                    | Selectors whose value only exists at runtime. [`--verbose`](#cli-verbose) lists them                                                                  |
+| `uses skipped`                               | Uses whose value only exists at runtime, so there was nothing to check. [`--verbose`](#cli-verbose) lists them                                        |
 | `ignored`                                    | Selectors left alone by [`ignore`](#ignore)                                                                                                           |
 | `test attributes … not selected by any test` | [Unused attributes](#unused-attributes)                                                                                                               |
 | `cached`, `analysed`                         | Files reused from the cache, and files read on this run. See [`--no-cache`](#cli-no-cache)                                                            |
@@ -266,22 +270,23 @@ read too: Playwright, Selenium, Selenide and Capybara.
 
 ### Frontends
 
-| Framework           | Detected from                                                                      | Source files searched                               |
-| ------------------- | ---------------------------------------------------------------------------------- | --------------------------------------------------- |
-| React, Preact       | `react`, `preact`                                                                  | `src/`                                              |
-| Next.js             | `next`                                                                             | `src/`, `app/`, `components/`, `pages/`             |
-| React Router, Remix | `@react-router/dev`, `@remix-run/react`                                            | `app/`, `src/`                                      |
-| React Native, Expo  | `react-native`, `expo`                                                             | `src/`, `app/`, `components/`, `screens/`, `App.*`  |
-| Vue                 | `vue`                                                                              | `src/`                                              |
-| Nuxt                | `nuxt`                                                                             | `src/`, `app/`, `components/`, `pages/`, `layouts/` |
-| Angular             | `@angular/core`                                                                    | `src/`                                              |
-| Svelte, SvelteKit   | `svelte`, `@sveltejs/kit`                                                          | `src/`                                              |
-| Solid, Qwik, Lit    | `solid-js`; `@builder.io/qwik`, `@qwik.dev/core`; `lit`, `lit-element`, `lit-html` | `src/`                                              |
-| Astro               | `astro`                                                                            | `src/`                                              |
-| Ember               | `ember-source`                                                                     | `app/`, `addon/`                                    |
+| Framework           | Detected from                                                                      | Source files searched                                                         |
+| ------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| React, Preact       | `react`, `preact`                                                                  | `src/`                                                                        |
+| Next.js             | `next`                                                                             | `src/`, `app/`, `components/`, `pages/`, `ui/`, `features/`, `lib/`           |
+| React Router, Remix | `@react-router/dev`, `@remix-run/react`                                            | `app/`, `src/`                                                                |
+| React Native, Expo  | `react-native`, `expo`                                                             | `src/`, `app/`, `components/`, `screens/`, `App.*`                            |
+| Vue                 | `vue`                                                                              | `src/`                                                                        |
+| Nuxt                | `nuxt`                                                                             | `src/`, `app/`, `components/`, `pages/`, `layouts/`, `composables/`, `utils/` |
+| Angular             | `@angular/core`                                                                    | `src/`                                                                        |
+| Svelte, SvelteKit   | `svelte`, `@sveltejs/kit`                                                          | `src/`                                                                        |
+| Solid, Qwik, Lit    | `solid-js`; `@builder.io/qwik`, `@qwik.dev/core`; `lit`, `lit-element`, `lit-html` | `src/`                                                                        |
+| Astro               | `astro`                                                                            | `src/`                                                                        |
+| Ember               | `ember-source`                                                                     | `app/`, `addon/`, `tests/dummy/app/`                                          |
 
 Files under these folders that are not app code are left out: tests (`*.spec.*`, `*.test.*`,
-`*.cy.*`, `__tests__/`), stories, mocks and type declarations.
+`*.cy.*`, `__tests__/`), stories, mocks, type declarations and build output (`dist/`, `build/` and
+`coverage/` at the root of a project or package).
 
 ### Everything else
 
@@ -350,24 +355,33 @@ Cypress.Commands.add("getBySel", (name) => cy.get(`[data-test=${name}]`));
 | A regular expression  | `page.getByTestId(/todo-\d+/)`                       | The pattern `*todo-*`               |
 | Only known at runtime | `page.getByTestId(await nextId())`                   | Counted as skipped, never a failure |
 
+Imports are followed to the file they name, `require` included: relative paths, `paths` and
+`baseUrl` from `tsconfig.json` or `jsconfig.json`, the `@/` and `~/` conventions, and packages of
+the same workspace. A helper, page object or constants file kept outside your test folders is read
+all the same.
+
 [`--verbose`](#cli-verbose) lists every skipped selector. A helper that can't be detected, such as
-one imported from a package, goes under [`helpers`](#helpers). A function that changes the value
-on the way, such as lower-casing it, goes under [`transforms`](#transforms).
+one from an npm package, goes under [`helpers`](#helpers). A function that changes the value on
+the way, such as lower-casing it, goes under [`transforms`](#transforms).
 
 ### In source
 
 Attributes are read wherever a framework lets you write them:
 
-| Written as         | Examples                                                                             |
-| ------------------ | ------------------------------------------------------------------------------------ |
-| Plain attributes   | `<button id="save" class="btn primary" name="save" data-test="save">`                |
-| JSX                | `data-testid={id}`, `className={clsx('menu', { open })}`, `htmlFor="email"`          |
-| Bound attributes   | `:data-test`, `:class="{ open }"`, `[attr.data-test]`, `[class.open]`, `class:open`  |
-| Objects            | `createElement('div', { id: 'main' })`, `<input {...field} />`, `v-bind="attrs"`     |
-| The DOM            | `el.id = 'main'`, `classList.add('open')`, `setAttribute('data-test', 'save')`       |
-| Form libraries     | `register('email')`, `formControlName="email"`                                       |
-| Template shorthand | `form#login.card` in Pug, HAML and Slim                                              |
-| Interpolation      | `id="row-{{ id }}"`, `id="row-{id}"`, ``:id="`row-${id}`"``: each checked as `row-*` |
+| Written as         | Examples                                                                                             |
+| ------------------ | ---------------------------------------------------------------------------------------------------- |
+| Plain attributes   | `<button id="save" class="btn primary" name="save" data-test="save">`                                |
+| JSX                | `data-testid={id}`, `className={clsx('menu', { open })}`, `htmlFor="email"`                          |
+| Bound attributes   | `:data-test`, `:class="{ open }"`, `[attr.data-test]`, `[class.open]`, `class:open`                  |
+| Objects            | `createElement('div', { id: 'main' })`, `<input {...field} />`, `v-bind="attrs"`                     |
+| The DOM            | `el.id = 'main'`, `classList.add('open')`, `setAttribute('data-test', 'save')`                       |
+| Form libraries     | `register('email')`, `formControlName="email"`                                                       |
+| Template shorthand | `form#login.card` in Pug, HAML and Slim                                                              |
+| Server-side forms  | `f.text_field :email`, `{{ form.email }}`, `asp-for="Email"`: see [below](#server-side-form-helpers) |
+| Interpolation      | `id="row-{{ id }}"`, `id="row-{id}"`, ``:id="`row-${id}`"``: each checked as `row-*`                 |
+| Shared test ids    | `data-testid={TEST_IDS.save}` and `{...testId('save')}`, with either one imported from another file  |
+
+Markup inside a comment is not read.
 
 ### How a match is decided
 
@@ -382,7 +396,8 @@ Each selector from a test is matched against source in three tiers, and the
 
 The pattern tier is how shared components work: a `Card` that appends `-card` to the id it is given
 matches every `*-card` selector. The loose tier avoids failing on values that reach the element
-through props or shared constants. [`--strict`](#cli-strict) turns the loose tier off.
+through props or shared constants; a string that is the value of another attribute, such as
+`type="submit"` or an `href`, does not count. [`--strict`](#cli-strict) turns the loose tier off.
 
 [↑ Back to contents](#contents)
 
@@ -437,8 +452,10 @@ Two more forms are read as test attributes:
 - **Attributes named after the element**, the style of
   [ember-test-selectors](https://github.com/mainmatter/ember-test-selectors):
   `<button data-test-save>` selected by `[data-test-save]`, or with a value,
-  `data-test-field="email"`. Any `data-test-*` attribute is read this way, in any framework, and
-  reported as it is written: `[data-test-save]`.
+  `data-test-field="email"`. They are reported as they are written: `[data-test-save]`. An Ember
+  project has this without asking. Anywhere else, add `"data-test-*"` to
+  [`attributes`](#attributes); without it a selector such as `[data-test-state="open"]` is left
+  alone.
 
 ### Ids and classes
 
@@ -467,7 +484,19 @@ Text a test types in, mocks or renders itself is left out, and so is text in an 
 ### Not checked
 
 Tags, states and positions say nothing about your source and are skipped: `button`,
-`:first-child`, `[type="submit"]`, `[aria-expanded="true"]`.
+`:first-child`, `[type="submit"]`, `[aria-expanded="true"]`. So is what a selector rules out, as
+in `:not(.hidden)`.
+
+Selectors for a document that is not your app's are left alone: those inside a Playwright frame
+(`frameLocator()`, `contentFrame()`) or a `cy.origin()` block. The selector for the frame itself
+is checked.
+
+A selector list asks for any one of its parts: `.menu, .nav` passes when either is rendered, and
+each is reported when neither is. A list that mixes kinds is checked one kind at a time, so in
+`[data-test="a"].legacy, [data-test="b"]` the class `.legacy` has to exist whichever of the two
+is rendered.
+
+A value compared without regard to case, `[data-test="save" i]`, is counted as skipped.
 
 [↑ Back to contents](#contents)
 
@@ -530,11 +559,11 @@ A flag wins over the same setting in the config file. Everything else is set in 
 
 ### Exit codes
 
-| Code | Meaning                                                                                                          |
-| ---- | ---------------------------------------------------------------------------------------------------------------- |
-| `0`  | Every selector was found, or [`--max-time`](#cli-max-time) ran out                                               |
-| `1`  | At least one selector is missing from source, or a test attribute is unused with [`--unused error`](#cli-unused) |
-| `2`  | Configuration or usage error                                                                                     |
+| Code | Meaning                                                                                                                                         |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | Every selector was found, or [`--max-time`](#cli-max-time) ran out                                                                              |
+| `1`  | At least one selector is missing from source, a test file could not be read, or a test attribute is unused with [`--unused error`](#cli-unused) |
+| `2`  | Configuration or usage error                                                                                                                    |
 
 Kinds set to `warn` under [`selectors`](#selectors), as text is by default, never change the exit
 code.
@@ -558,7 +587,7 @@ export default defineConfig({
   source: ["src/**/*.{ts,tsx}"],
   exclude: ["src/legacy/**"],
 
-  // Helpers that can't be detected, such as ones imported from a package
+  // Helpers that can't be detected, such as ones from an npm package
   helpers: ["byTestId", { name: "within", arg: 1 }],
 
   // Functions tests pass values through: el(format("Save Button")) is checked as "save-button"
@@ -585,19 +614,19 @@ doesn't know is a configuration error ([exit code 2](#exit-codes)), so a typo ne
 
 ### Options
 
-| Option                                    | Type                            | Default                                                        | What it does                                                                                                                                 |
-| ----------------------------------------- | ------------------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| <a id="attributes"></a>`attributes`       | `string[]`                      | The [built-in five](#test-attributes), plus any detected       | The test attributes your tests select on. Setting it replaces the whole list, so name every attribute you use                                |
-| <a id="tests"></a>`tests`                 | Globs                           | [Detected](#test-frameworks)                                   | Where your test files are. Setting it replaces detection, `testDir` and `specPattern` included                                               |
-| <a id="source"></a>`source`               | Globs                           | [Detected](#frontends)                                         | Where your frontend source is. Stylesheets and translation files beside it are found on their own                                            |
-| <a id="exclude"></a>`exclude`             | Globs                           | None                                                           | Files to leave out of both                                                                                                                   |
-| <a id="helpers"></a>`helpers`             | Names, or `{ name, arg }`       | None                                                           | Helper functions that [can't be detected](#your-own-helpers). `arg` is the position of the value, counted from 0, when it isn't first        |
-| <a id="transforms"></a>`transforms`       | Functions, by name              | None                                                           | Functions your tests pass a value through before selecting. The check applies the same function. Needs a `.mjs`, `.js` or `.cjs` config file |
-| <a id="selectors"></a>`selectors`         | `{ id, class, name, text }`     | `{ id: "error", class: "error", name: "error", text: "warn" }` | How hard to check each [kind](#selector-kinds): `"error"`, `"warn"` or `"off"`. Kinds left out keep their default                            |
-| <a id="extrapatterns"></a>`extraPatterns` | [Selectors](#selector-notation) | None                                                           | Values the app does render, in ways the check can't see. A selector that matches counts as found                                             |
-| <a id="ignore"></a>`ignore`               | [Selectors](#selector-notation) | None                                                           | Selectors not to check at all, and attributes to keep off the [unused list](#unused-attributes)                                              |
-| <a id="strict"></a>`strict`               | `boolean`                       | `false`                                                        | Turn off [loose matches](#how-a-match-is-decided). Same as [`--strict`](#cli-strict)                                                         |
-| <a id="unused"></a>`unused`               | `"warn"`, `"error"`, `"off"`    | `"warn"`                                                       | What to do about [test attributes no test selects](#unused-attributes). Same as [`--unused`](#cli-unused)                                    |
+| Option                                    | Type                            | Default                                                        | What it does                                                                                                                                                                               |
+| ----------------------------------------- | ------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| <a id="attributes"></a>`attributes`       | `string[]`                      | The [built-in five](#test-attributes), plus any detected       | The test attributes your tests select on. Setting it replaces the whole list, so name every attribute you use. `"data-test-*"` adds [attributes named after the element](#test-attributes) |
+| <a id="tests"></a>`tests`                 | Globs                           | [Detected](#test-frameworks)                                   | Where your test files are. Setting it replaces detection, `testDir` and `specPattern` included                                                                                             |
+| <a id="source"></a>`source`               | Globs                           | [Detected](#frontends)                                         | Where your frontend source is. Stylesheets and translation files beside it are found on their own                                                                                          |
+| <a id="exclude"></a>`exclude`             | Globs                           | None                                                           | Files to leave out of both                                                                                                                                                                 |
+| <a id="helpers"></a>`helpers`             | Names, or `{ name, arg }`       | None                                                           | Helper functions that [can't be detected](#your-own-helpers). `arg` is the position of the value, counted from 0, when it isn't first                                                      |
+| <a id="transforms"></a>`transforms`       | Functions, by name              | None                                                           | Functions your tests pass a value through before selecting. The check applies the same function. Needs a `.mjs`, `.js` or `.cjs` config file                                               |
+| <a id="selectors"></a>`selectors`         | `{ id, class, name, text }`     | `{ id: "error", class: "error", name: "error", text: "warn" }` | How hard to check each [kind](#selector-kinds): `"error"`, `"warn"` or `"off"`. Kinds left out keep their default                                                                          |
+| <a id="extrapatterns"></a>`extraPatterns` | [Selectors](#selector-notation) | None                                                           | Values the app does render, in ways the check can't see. A selector that matches counts as found                                                                                           |
+| <a id="ignore"></a>`ignore`               | [Selectors](#selector-notation) | None                                                           | Selectors not to check at all, and attributes to keep off the [unused list](#unused-attributes)                                                                                            |
+| <a id="strict"></a>`strict`               | `boolean`                       | `false`                                                        | Turn off [loose matches](#how-a-match-is-decided). Same as [`--strict`](#cli-strict)                                                                                                       |
+| <a id="unused"></a>`unused`               | `"warn"`, `"error"`, `"off"`    | `"warn"`                                                       | What to do about [test attributes no test selects](#unused-attributes). Same as [`--unused`](#cli-unused)                                                                                  |
 
 Globs are relative to the project root and may point outside it (`../frontend/src/**`), for tests
 or a frontend kept in another repository. A helper is matched by name whatever it is called on:
@@ -612,14 +641,18 @@ is a wildcard.
 
 ### Ignore comments
 
-Skip a single line of a test with a comment on it or on the line above:
+Leave a selector in a test alone with a comment above its statement, or at the end of its line:
 
 ```ts
 // selector-drift-ignore: only rendered behind a feature flag
 await expect(page.getByTestId("beta-banner")).toBeHidden();
 ```
 
-The same comment in source keeps an attribute off the [unused list](#unused-attributes).
+A comment on a line of its own covers the statement below it, however many lines that runs to.
+One at the end of a line covers that line only.
+
+The same comment in source keeps an attribute off the [unused list](#unused-attributes). It goes
+on the attribute's line, or on a line of its own above the attribute or its tag.
 
 [↑ Back to contents](#contents)
 
@@ -651,14 +684,46 @@ export default defineConfig({
 
 What reading as text means:
 
+- **Plain names are only read in a browser test.** `byId("x")`, `hasClass("x")` and
+  `locator("x")` are ordinary names, and a unit test has a `Country.byName("France")` of its own.
+  They are read in a file that names Selenium, Selenide, Playwright, Appium or Capybara, which its
+  imports do, or that drives a `page`. Capybara needs no import, so its calls are also read in a
+  spec under `system/` or `features/`, or one that calls `visit`.
 - **A value filled in at runtime is checked by its static part.** `f"#row-{row_id}"`,
-  `$"#row-{id}"` and `"#row-" + id` are all checked as `#row-*`.
+  `$"#row-{id}"`, `"#row-$id"` and `"#row-" + id` are all checked as `#row-*`.
+- **Comments are not read**, so a selector in commented-out code is not checked. An
+  [ignore comment](#ignore-comments) goes on the selector's line, or alone on the line above.
 - **Helpers are not detected.** List yours under [`helpers`](#helpers), and `byTest("save")` is
   read.
 - **Constants are not followed.** `By.id(SAVE_BUTTON)` is not read.
 - **A test attribute selector assembled from pieces** is counted as skipped.
 - **Languages not listed here** are still read for test attributes: point [`tests`](#tests) at the
   files.
+
+### Server-side form helpers
+
+A form helper writes the id and the name of its field itself, so no template holds them. They are
+worked out from the helper:
+
+| Template             | Written as                      | Renders                                     |
+| -------------------- | ------------------------------- | ------------------------------------------- |
+| Rails                | `f.text_field :email`           | `id="user_email"`, `name="user[email]"`     |
+|                      | `text_field_tag :q`             | `id="q"`, `name="q"`                        |
+|                      | `form_for @user`                | `id="new_user"` or `id="edit_user_5"`       |
+| Django               | `{{ form.email }}`              | `id="id_email"`, `name="email"`             |
+| Flask (WTForms)      | `{{ form.email() }}`            | `id="email"`, `name="email"`                |
+| Symfony              | `{{ form_row(form.email) }}`    | `id="signup_email"`, `name="signup[email]"` |
+| ASP.NET              | `asp-for="Input.Email"`         | `id="Input_Email"`, `name="Input.Email"`    |
+|                      | `Html.TextBoxFor(m => m.Email)` | `id="Email"`, `name="Email"`                |
+| Laravel (Collective) | `Form::text('email')`           | `id="email"`, `name="email"`                |
+
+What a Rails or a Symfony form is a form of isn't known here, so that part is a wildcard:
+`#user_email` and `#account_email` both pass on `f.text_field :email`.
+
+A form written out whole, such as `{{ form.as_p }}` or `{{ form|crispy }}`, names no field. Ids
+that start the way Django starts them (`#id_email`) are a loose match there; names can't be known
+at all, so list them under [`extraPatterns`](#extrapatterns) or set `name: "warn"` under
+[`selectors`](#selectors).
 
 [↑ Back to contents](#contents)
 
@@ -678,9 +743,10 @@ for (const finding of result.missing) {
 same as [`--cwd`](#cli-cwd), [`--config`](#cli-config), [`--no-cache`](#cli-no-cache) and
 [`--max-time`](#cli-max-time) on the command line.
 
-The result is what [`--json`](#cli-json) prints. It holds `missing` (what fails the check),
-`warnings`, `skipped`, `unused`, `stats` and what was `detected`. Each finding has a `file`,
-`line`, `column`, `code`, `selector`, `kind` and, when there is one, a `suggestion`.
+The result is what [`--json`](#cli-json) prints. It holds `missing` and `unparsed` (what fails
+the check), `warnings`, `skipped`, `unused`, `stats` and what was `detected`. Each finding has a
+`file`, `line`, `column`, `code`, `selector`, `kind` and, when there is one, a `suggestion`. Each
+test file that could not be read has a `file`, `line` and `message`.
 
 [↑ Back to contents](#contents)
 
@@ -696,7 +762,8 @@ The result is what [`--json`](#cli-json) prints. It holds `missing` (what fails 
 | A class from a UI library is reported          | Install the library as a direct dependency, or add the class to [`extraPatterns`](#extrapatterns)      |
 | Text from an API is reported                   | It is a warning. Silence it with [`ignore`](#ignore), or `text: "off"` under [`selectors`](#selectors) |
 | Too much to fix at once                        | Set a kind to `"warn"` under [`selectors`](#selectors), then tighten it later                          |
-| Many selectors are skipped                     | Their values only exist at runtime. [`--verbose`](#cli-verbose) shows where                            |
+| Many selectors are skipped, or none checked    | Their values only exist at runtime. [`--verbose`](#cli-verbose) shows where                            |
+| A test file could not be read                  | It has a syntax error. If it is not a test, leave it out with [`exclude`](#exclude)                    |
 | The pre-commit hook passes without checking    | The run went over [`--max-time`](#cli-max-time) and was skipped, which is printed. Raise the budget    |
 
 [↑ Back to contents](#contents)
@@ -706,11 +773,12 @@ The result is what [`--json`](#cli-json) prints. It holds `missing` (what fails 
 The check is static and tuned to never fail on a selector that exists, so it can miss some drift:
 
 - **Loose matches only prove a string exists.** `save` passes if `"save"` appears anywhere in
-  source. [`--strict`](#cli-strict) closes this.
+  source, and a class passes while a stylesheet, yours or a dependency's, still names it.
+  [`--strict`](#cli-strict) closes this.
 - **Composed values are checked by their static part.** `revenue-card` passes because something
   renders `*-card`.
-- **Patterns with no static text are dropped**, such as `` `${a}-${b}` ``.
-  [`--verbose`](#cli-verbose) lists them.
+- **A value with no static text can't be checked**, such as `` `${a}-${b}` ``. In a test it is
+  counted as skipped, and in source it matches nothing. [`--verbose`](#cli-verbose) lists both.
 - **All test attributes share one pool.** `[data-cy="save"]` passes if `save` is rendered as
   `data-test`.
 - **A helper is only detected when the attribute name is written in its selector string.**
@@ -724,6 +792,8 @@ The check is static and tuned to never fail on a selector that exists, so it can
 - **Text is matched as written.** Text built from pieces, or formatted at runtime, is a warning.
 - **Tests in other languages are read as text**, so helpers and constants there are
   [not followed](#tests-in-java-kotlin-python-c-and-ruby).
+- **A server-side form written out whole names no field.** With `{{ form.as_p }}` the
+  [names of its fields](#server-side-form-helpers) can't be known.
 - **The unused list is advisory** when selectors were skipped.
 
 [↑ Back to contents](#contents)

@@ -23,7 +23,8 @@ Options
 
 Exit codes
   0  every selector was found (or --max-time ran out)
-  1  at least one selector is missing from source (or unused, with --unused error);
+  1  at least one selector is missing from source (or unused, with --unused error),
+     or a test file has a syntax error and could not be read;
      kinds set to "warn" in the config, as text is by default, never fail
   2  configuration or usage error`;
 
