@@ -735,6 +735,77 @@ describe("where source writes ids, classes and names", () => {
     ).toEqual(["#admin"]);
   });
 
+  it("reads attributes handed over as an object", async () => {
+    expect(
+      await absent(
+        {
+          "src/Field.tsx": `
+            const field = { id: 'spread-id', name: 'spread-name', className: 'spread-class' }
+            const record = { id: 'record-7', name: 'Ada' }
+            export function Field(props: Props) {
+              const copy = { ...record }
+              return <input {...field} {...props} />
+            }
+          `,
+          "src/plain.ts": `
+            export const a = React.createElement('div', { id: 'created-id', className: 'created-class' })
+            export const b = h('input', { id: \`row-\${n}\`, name: 'h-name', class: ['h-class'] })
+            export const c = h('div', { attrs: { id: 'vue2-id' } })
+            export const d = createElement(Field, { htmlFor: 'for-id', id })
+            $('<div>', { id: 'jq-made', class: 'jq-made-class' }).attr({ name: 'jq-attr-name' })
+            Object.assign(el, { id: 'assigned-id', className: 'assigned-class' })
+            // Not attributes: an object that is only data, and a method that is not Vue's h()
+            api.post('/users', { id: 'posted-id' })
+            chart.h({ id: 'chart-id' })
+          `,
+          "src/Bound.vue": `
+            <script setup lang="ts">
+            const attrs = reactive({ id: 'bound-id', name: 'bound-name' })
+            </script>
+            <template>
+              <input v-bind="attrs" />
+              <p v-bind="{ id: 'inline-id', class: 'inline-class' }" />
+            </template>
+          `,
+          "src/Short.svelte": `
+            <script>
+              const id = 'short-id'
+              const name = 'short-name'
+            </script>
+            <input {id} {name} />
+            <p>{name}</p>
+          `,
+        },
+        [
+          "#spread-id",
+          '[name="spread-name"]',
+          ".spread-class",
+          "#created-id",
+          ".created-class",
+          "#row-3",
+          '[name="h-name"]',
+          ".h-class",
+          "#vue2-id",
+          "#for-id",
+          "#jq-made",
+          ".jq-made-class",
+          '[name="jq-attr-name"]',
+          "#assigned-id",
+          ".assigned-class",
+          "#bound-id",
+          '[name="bound-name"]',
+          "#inline-id",
+          ".inline-class",
+          "#short-id",
+          '[name="short-name"]',
+          "#record-7",
+          "#posted-id",
+          "#chart-id",
+        ],
+      ),
+    ).toEqual(["#chart-id", "#posted-id", "#record-7"]);
+  });
+
   it("accepts loosely what a stylesheet or a class list elsewhere names", async () => {
     const source = {
       "src/App.vue": `<template><div :class="look" /></template>

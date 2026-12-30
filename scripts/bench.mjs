@@ -66,8 +66,10 @@ const time = async (label, options) => {
 console.log(
   `${sourceCount} source files, ${testCount} test files, ${testCount * perFile} selector uses\n`,
 );
-await time("cold (no cache)", { cache: false });
-await time("cold (writes cache)", {});
+const cold = Math.min(
+  await time("cold (no cache)", { cache: false }),
+  await time("cold (writes cache)", {}),
+);
 const warm = await time("warm", {});
 write(
   "src/components/group0/Component0.vue",
@@ -80,9 +82,20 @@ write(
 const changed = await time("warm, 2 files changed", {});
 rmSync(cwd, { recursive: true, force: true });
 
-// Budgets: the pre-commit path has to stay comfortably interactive
+// Budgets: the pre-commit path has to stay comfortably interactive, and the first run (a fresh
+// clone, CI without a restored cache) must not creep up unnoticed. Cold is the faster of two
+// runs, to keep one slow disk read from failing the build.
 const budget = Number(process.env.SELECTOR_DRIFT_BENCH_BUDGET_MS ?? 500);
+const coldBudget = Number(
+  process.env.SELECTOR_DRIFT_BENCH_COLD_BUDGET_MS ?? 600,
+);
+let failed = false;
 if (Math.max(warm, changed) > budget) {
   console.error(`\nWarm run exceeded the ${budget}ms budget`);
-  process.exit(1);
+  failed = true;
 }
+if (cold > coldBudget) {
+  console.error(`\nCold run exceeded the ${coldBudget}ms budget`);
+  failed = true;
+}
+if (failed) process.exit(1);

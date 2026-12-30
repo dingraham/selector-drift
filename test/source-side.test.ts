@@ -71,6 +71,34 @@ describe("finding attributes in source", () => {
     ]);
   });
 
+  it("reads attributes set through the dom", async () => {
+    expect(
+      await missing(
+        {
+          "src/widget.ts": `
+            el.setAttribute('data-test', 'set-attribute')
+            el.setAttribute("data-testid", \`row-\${id}-cell\`)
+            el.dataset.test = 'by-dataset'
+            el.dataset.testId = 'by-dataset-camel'
+            $(el).attr('data-cy', 'by-jquery')
+            el.setAttribute('aria-label', 'not-a-test-id')
+            el.dataset.other = 'nor-this'
+          `,
+          ...spec(
+            "set-attribute",
+            "row-3-cell",
+            "by-dataset",
+            "by-dataset-camel",
+            "by-jquery",
+            "not-a-test-id",
+            "nor-this",
+          ),
+        },
+        { strict: true },
+      ),
+    ).toEqual(["nor-this", "not-a-test-id"]);
+  });
+
   it("ignores patterns with no meaningful static text", async () => {
     expect(
       await missing({

@@ -20,7 +20,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      # Fails if a warm run on a 1,800-file project takes longer than the budget
+      # Fails if a warm or a cold run on a 1,800-file project takes longer than its budget
       - run: npm run bench
         env:
           SELECTOR_DRIFT_BENCH_BUDGET_MS: 1000
+          SELECTOR_DRIFT_BENCH_COLD_BUDGET_MS: 2000

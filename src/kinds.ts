@@ -87,9 +87,26 @@ export const attributeOf = (value: string) =>
 
 export const attributePrefix = (name: string) => ATTR + name + ATTR;
 
+/**
+ * Attributes whose name is the test id, as Ember writes them: `data-test-save`, with or
+ * without a value. They are kept among the test ids as `name=value`. An element that carries
+ * the attribute with no value is `data-test-save=`, and a selector that asks for the
+ * attribute whatever its value is the pattern `data-test-save=*`.
+ */
+export const NAMED = "data-test-";
+const NAMED_VALUE = /^(data-test-[^=\s]+)=([\s\S]*)$/;
+
 /** How a value is written in reports and in config: `#save`, `.menu`, `[name="email"]`. */
 export function show(value: string): string {
   const text = bare(value).replaceAll(WILD, "*");
+  if (!isMarked(value) && text.startsWith(NAMED)) {
+    const named = NAMED_VALUE.exec(text);
+    if (named) {
+      return named[2] === "" || named[2] === "*"
+        ? `[${named[1]}]`
+        : `[${named[1]}="${named[2]}"]`;
+    }
+  }
   switch (value[0]) {
     case ID:
       return `#${text}`;
@@ -106,6 +123,7 @@ export function show(value: string): string {
 }
 
 const CONFIG_ATTRIBUTE = /^\[\s*([\w:.-]+)\s*=\s*(["']?)(.*)\2\s*\]$/;
+const CONFIG_NAMED = /^\[\s*(data-test-[\w*-]+)\s*(?:=\s*(["']?)(.*)\2\s*)?\]$/;
 const CONFIG_TEXT = /^"(.*)"$/s;
 
 /**
@@ -113,6 +131,10 @@ const CONFIG_TEXT = /^"(.*)"$/s;
  * `[name="email"]`, `"Sign in"`, or a bare test id. `*` is a wildcard.
  */
 export function encode(text: string): string {
+  const named = CONFIG_NAMED.exec(text);
+  if (named) {
+    return `${named[1]}=${named[3] ?? "*"}`.replaceAll("*", WILD);
+  }
   const attribute = CONFIG_ATTRIBUTE.exec(text);
   const quoted = CONFIG_TEXT.exec(text);
   const [prefix, value] = attribute

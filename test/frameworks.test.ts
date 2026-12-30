@@ -126,6 +126,106 @@ describe("detecting the project", () => {
   });
 });
 
+describe("a test id attribute set by a call", () => {
+  const SRC = `export const App = () => <div data-own="present" />`;
+  const TEST = `screen.getByTestId('present'); screen.getByTestId('gone')`;
+
+  it("is read from the setup file a jest config names", async () => {
+    expect(
+      await missing({
+        "package.json": manifest(["react", "jest", "@testing-library/react"]),
+        "jest.config.js": `module.exports = { setupFilesAfterEnv: ['<rootDir>/config/testing'] }`,
+        "config/testing.ts": `
+          import { configure } from '@testing-library/react'
+          configure({ testIdAttribute: 'data-own' })
+        `,
+        "src/App.tsx": SRC,
+        "src/App.test.tsx": TEST,
+      }),
+    ).toEqual(["gone"]);
+  });
+
+  it("is read from the jest key of package.json", async () => {
+    expect(
+      await missing({
+        "package.json": JSON.stringify({
+          devDependencies: {
+            react: "*",
+            jest: "*",
+            "@testing-library/dom": "*",
+          },
+          jest: { setupFiles: ["./scripts/env.js"] },
+        }),
+        "scripts/env.js": `require('@testing-library/dom').configure({ testIdAttribute: "data-own" })`,
+        "src/App.tsx": SRC,
+        "src/App.test.tsx": TEST,
+      }),
+    ).toEqual(["gone"]);
+  });
+
+  it("is read from a setup file found by its name", async () => {
+    expect(
+      await missing({
+        "package.json": manifest(["react", "vitest", "@testing-library/react"]),
+        "src/setupTests.ts": `configure({ testIdAttribute: 'data-own' })`,
+        "src/App.tsx": SRC,
+        "src/App.test.tsx": TEST,
+      }),
+    ).toEqual(["gone"]);
+  });
+
+  it("is read from cypress's support files", async () => {
+    expect(
+      await missing({
+        "package.json": manifest([
+          "react",
+          "cypress",
+          "@testing-library/cypress",
+        ]),
+        "cypress/support/commands.ts": `
+          import { configure } from '@testing-library/cypress'
+          configure({ testIdAttribute: 'data-own' })
+        `,
+        "src/App.tsx": SRC,
+        "cypress/e2e/a.cy.ts": `cy.findByTestId('present'); cy.findByTestId('gone')`,
+      }),
+    ).toEqual(["gone"]);
+  });
+
+  it("is read from playwright's selectors.setTestIdAttribute()", async () => {
+    expect(
+      await missing({
+        "package.json": manifest(["react", "playwright", "jest"]),
+        "jest.setup.js": `
+          const { selectors } = require('playwright')
+          selectors.setTestIdAttribute('data-own')
+        `,
+        "src/App.tsx": SRC,
+        "tests/a.test.js": `page.getByTestId('present'); page.getByTestId('gone')`,
+      }),
+    ).toEqual(["gone"]);
+  });
+
+  it("gives way to attributes set in the config", async () => {
+    expect(
+      await missing(
+        {
+          "package.json": manifest([
+            "react",
+            "vitest",
+            "@testing-library/react",
+          ]),
+          "src/setupTests.ts": `configure({ testIdAttribute: 'data-own' })`,
+          "src/App.tsx": SRC,
+          "src/App.test.tsx": TEST,
+        },
+        // Strictly: loosely, "present" being written anywhere would do
+        { attributes: ["data-other"], strict: true },
+      ),
+    ).toEqual(["gone", "present"]);
+  });
+});
+
 describe("cypress commands", () => {
   const SRC = {
     "src/App.vue": `<template><div data-test="present" id="present-id" /></template>`,
@@ -347,6 +447,54 @@ describe("vue test utils", () => {
       }),
     ).toEqual([".gone-component", ".gone-components"]);
   });
+
+  it("reads the classes and attributes a wrapper is asserted to have", async () => {
+    expect(
+      await missing({
+        "package.json": manifest(["vue", "@vue/test-utils"]),
+        "src/App.vue": `<template><main class="shown"><input name="email" /></main></template>`,
+        "tests/App.spec.ts": `
+          const wrapper = mount(App)
+          expect(wrapper.classes()).toContain('shown')
+          expect(wrapper.classes()).toContain('gone-class')
+          expect(wrapper.classes()).not.toContain('never-there')
+          expect(wrapper.find('input').attributes('name')).toBe('email')
+          expect(wrapper.find('input').attributes('name')).toBe('gone-name')
+          expect(wrapper.attributes('href')).toBe('/not-checked')
+          expect(wrapper.text()).toContain('not.a.class')
+          expect(names).toContain('not-a-class')
+        `,
+      }),
+    ).toEqual([".gone-class", '[name="gone-name"]']);
+  });
+});
+
+describe("assertions on the dom", () => {
+  it("reads class lists and attributes compared by value", async () => {
+    expect(
+      await missing({
+        "package.json": manifest(["@angular/core", "@angular/build"]),
+        "src/app/app.html": `<main class="shown"><input name="email" /></main>`,
+        "src/app/app.spec.ts": `
+          const el: HTMLElement = fixture.nativeElement
+          expect(el.classList).toContain('shown')
+          expect(el.classList).toContain('gone-in-list')
+          expect(el.className).toContain('gone-in-name')
+          expect(el.classList.contains('gone-contained')).toBe(true)
+          expect(el.classList.contains('never-there')).toBe(false)
+          expect(el.classList).not.toContain('nor-this')
+          expect(el.querySelector('input')!.getAttribute('name')).toBe('gone-name')
+          expect(el.getAttribute('aria-label')).toBe('Not checked')
+          expect(user.id).toBe('not-an-id')
+        `,
+      }),
+    ).toEqual([
+      ".gone-contained",
+      ".gone-in-list",
+      ".gone-in-name",
+      '[name="gone-name"]',
+    ]);
+  });
 });
 
 describe("detox", () => {
@@ -407,5 +555,266 @@ describe("detox", () => {
         { strict: true },
       ),
     ).toEqual(["#shared"]);
+  });
+});
+
+describe("parameterised tests", () => {
+  const SRC = {
+    "package.json": manifest(["react", "vitest", "@testing-library/react"]),
+    "src/App.tsx": `export const App = () => <div data-testid="present" />`,
+  };
+  const result = (test: string) =>
+    run({ ...SRC, "src/App.test.tsx": test }, { strict: true });
+
+  it("reads the rows of each() tables, whichever way they are written", async () => {
+    const { missing, skipped } = await result(`
+      it.each(['present', 'gone-scalar'])('renders %s', (id) => {
+        screen.getByTestId(id)
+      })
+      test.each([
+        { id: 'present', label: 'Shown' },
+        { id: 'gone-object', label: 'Hidden' },
+      ])('renders $id', ({ id }) => {
+        screen.getByTestId(id)
+      })
+      // A row that is an array is spread over the parameters: only the first is a test id
+      describe.each([
+        ['present', 'label-one'],
+        ['gone-tuple', 'label-two'],
+      ])('%s', (id, label) => {
+        it('renders', () => {
+          screen.getByTestId(id)
+        })
+      })
+      it.each\`
+        id              | count
+        \${'present'}     | \${1}
+        \${'gone-tagged'} | \${2}
+      \`('renders $id', ({ id }) => {
+        screen.getByTestId(id)
+      })
+      const CASES = ['present', 'gone-declared'] as const
+      test.concurrent.each(CASES)('renders %s', async (id) => {
+        screen.getByTestId(id)
+      })
+      test.for([{ id: 'gone-for' }])('renders $id', ({ id }) => {
+        screen.getByTestId(id)
+      })
+    `);
+    expect(missing.map((finding) => finding.selector)).toEqual([
+      "gone-scalar",
+      "gone-object",
+      "gone-tuple",
+      "gone-tagged",
+      "gone-declared",
+      "gone-for",
+    ]);
+    expect(skipped).toEqual([]);
+  });
+
+  it("skips a table whose shape it cannot see, without guessing", async () => {
+    const { missing, skipped } = await result(`
+      import { ROWS } from './rows'
+      it.each(ROWS)('renders %s', (id) => {
+        screen.getByTestId(id)
+      })
+      test.for([['present', 'label']])('renders %s', (row) => {
+        screen.getByTestId(row[0])
+      })
+    `);
+    expect(missing).toEqual([]);
+    expect(skipped.map((site) => site.code)).toEqual([
+      "getByTestId(id)",
+      "getByTestId(row[0])",
+    ]);
+  });
+
+  it("reads the keys and values of Object.entries, keys and values", async () => {
+    const { missing, skipped } = await result(`
+      const LABELS = { present: 'Shown', 'gone-key': 'Hidden' }
+      for (const [id, label] of Object.entries(LABELS)) {
+        it(label, () => {
+          screen.getByTestId(id)
+        })
+      }
+      Object.keys({ 'gone-inline-key': 1 }).forEach((id) => {
+        screen.getByTestId(id)
+      })
+      Object.entries({ a: 'present', b: 'gone-value' }).forEach(([name, id]) => {
+        screen.getByTestId(id)
+      })
+      for (const id of Object.values({ a: 'gone-of-values' })) {
+        screen.getByTestId(id)
+      }
+    `);
+    expect(missing.map((finding) => finding.selector)).toEqual([
+      "gone-key",
+      "gone-inline-key",
+      "gone-value",
+      "gone-of-values",
+    ]);
+    expect(skipped).toEqual([]);
+  });
+});
+
+describe("ember", () => {
+  const APP = {
+    "package.json": manifest([
+      "ember-source",
+      "ember-qunit",
+      "@ember/test-helpers",
+      "qunit-dom",
+    ]),
+    "app/components/sign-in.hbs": `
+      <form id="sign-in" class="card" data-test-sign-in {{on "submit" this.save}}>
+        <input name="email" data-test-field="email" />
+        <input name="password" data-test-field="password" />
+        <button type="submit" data-test-save-button>Sign in</button>
+        {{#each @rows as |row|}}
+          <li data-test-row={{row.id}} data-test-unselected>{{row.title}}</li>
+        {{/each}}
+      </form>
+    `,
+    "app/components/avatar.gts": `
+      import Component from '@glimmer/component'
+
+      export default class Avatar extends Component<Signature> {
+        <template>
+          <img class="avatar" alt="" data-test-avatar="{{@user.id}}" />
+        </template>
+      }
+    `,
+  };
+
+  it("reads attributes whose name is the test id", async () => {
+    const result = await run({
+      ...APP,
+      "tests/acceptance/sign-in-test.js": `
+        import { module, test } from 'qunit'
+        import { click, fillIn, find, visit, waitFor } from '@ember/test-helpers'
+        import { setupApplicationTest } from 'my-app/tests/helpers'
+
+        module('Acceptance | sign in', function (hooks) {
+          setupApplicationTest(hooks)
+
+          test('signing in', async function (assert) {
+            await visit('/sign-in')
+            assert.dom('[data-test-sign-in]').exists()
+            await fillIn('[data-test-field="email"]', 'me@example.com')
+            await fillIn('[data-test-field="pasword"]', 'hunter2')
+            await click('[data-test-save-btn]')
+            await waitFor('[data-test-row="3"]')
+            assert.dom('[data-test-avatar]').exists()
+            assert.dom('[data-test-banner]').doesNotExist()
+            assert.ok(find('[data-test-row]'))
+          })
+        })
+      `,
+    });
+    expect(result.detected).toEqual({ tests: "ember-qunit", source: "ember" });
+    expect(
+      result.missing.map((finding) => [
+        finding.selector,
+        finding.suggestion?.value,
+      ]),
+    ).toEqual([
+      ['[data-test-field="pasword"]', '[data-test-field="password"]'],
+      ["[data-test-save-btn]", "[data-test-save-button]"],
+      ["[data-test-banner]", undefined],
+    ]);
+    // The other direction: what the app carries and no test selects
+    expect(result.unused.map((attribute) => attribute.value)).toEqual([
+      '[data-test-field="password"]',
+      "[data-test-save-button]",
+      "[data-test-unselected]",
+    ]);
+    expect(result.skipped).toEqual([]);
+  });
+
+  it("reads the helpers of @ember/test-helpers and qunit-dom", async () => {
+    const result = await run({
+      ...APP,
+      "tests/integration/sign-in-test.js": `
+        import { module, test } from 'qunit'
+        import { click, fillIn, findAll, render, triggerEvent } from '@ember/test-helpers'
+        import { hbs } from 'ember-cli-htmlbars'
+
+        module('Integration | sign in', function (hooks) {
+          test('it renders', async function (assert) {
+            await render(hbs\`<SignIn @rows={{this.rows}} />\`)
+            assert.dom('#sign-in').hasClass('card', 'the form is a card')
+            assert.dom('#gone-id').hasClass('gone-class')
+            assert.dom('.card').hasAttribute('name', 'gone-name')
+            assert.dom('.card').doesNotHaveClass('never-there')
+            await fillIn('input[name="email"]', 'Typed by the test')
+            await click('.gone-clicked')
+            await triggerEvent('.gone-event', 'mouseenter')
+            assert.strictEqual(findAll('.gone-all').length, 0)
+            assert.dom('.card').hasText('Typed by the test')
+          })
+        })
+      `,
+      // The same names mean nothing where the package is not imported
+      "tests/unit/utils-test.js": `
+        import { click, find } from 'my-app/utils/geometry'
+        click('.not-a-selector')
+        find('#not-one-either')
+      `,
+    });
+    expect(result.missing.map((finding) => finding.selector)).toEqual([
+      "#gone-id",
+      ".gone-class",
+      '[name="gone-name"]',
+      ".gone-clicked",
+      ".gone-event",
+      ".gone-all",
+    ]);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it("reads template-tag test files", async () => {
+    const result = await run({
+      ...APP,
+      "tests/integration/avatar-test.gts": `
+        import { module, test } from 'qunit'
+        import { click, render } from '@ember/test-helpers'
+        import Avatar from 'my-app/components/avatar'
+
+        module('Integration | avatar', function (hooks) {
+          test('it renders', async function (assert) {
+            const user: User = { id: 7 }
+            await render(<template><Avatar @user={{user}} data-test-inline /></template>)
+            assert.dom('[data-test-avatar="7"]').hasClass('avatar')
+            assert.dom('[data-test-inline]').exists()
+            await click('[data-test-gone-in-gts]')
+          })
+        })
+      `,
+    });
+    expect(
+      result.missing.map((finding) => `${finding.line} ${finding.selector}`),
+    ).toEqual(["12 [data-test-gone-in-gts]"]);
+  });
+
+  it("reads ignore and extraPatterns in the same notation", async () => {
+    expect(
+      await missing(
+        {
+          ...APP,
+          "tests/acceptance/a-test.js": `
+            import { click } from '@ember/test-helpers'
+            click('[data-test-legacy-menu]')
+            click('[data-test-portal]')
+            click('[data-test-tab="billing"]')
+            click('[data-test-tab="gone"]')
+            click('[data-test-gone]')
+          `,
+        },
+        {
+          ignore: ["[data-test-legacy-*]"],
+          extraPatterns: ["[data-test-portal]", '[data-test-tab="billing"]'],
+        },
+      ),
+    ).toEqual(['[data-test-tab="gone"]', "[data-test-gone]"].sort());
   });
 });

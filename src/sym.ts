@@ -71,9 +71,15 @@ const EXTENSIONS = [
   ".cts",
 ];
 
-export const collapse = (value: string) => value.replace(/\uE000{2,}/g, WILD);
-export const isPureWildcard = (value: string) =>
-  value.replaceAll(WILD, "") === "";
+// Both run once per class name in a source file, so the usual case (no wildcard at all) must
+// not allocate.
+const WILD_RUN = WILD + WILD;
+export const collapse = (value: string) =>
+  value.includes(WILD_RUN) ? value.replace(/\uE000{2,}/g, WILD) : value;
+export const isPureWildcard = (value: string) => {
+  for (let i = 0; i < value.length; i++) if (value[i] !== WILD) return false;
+  return true;
+};
 export const display = (value: string) => value.replaceAll(WILD, "*");
 
 export type Transform = (value: string) => string;

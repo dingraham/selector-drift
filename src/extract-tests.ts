@@ -427,16 +427,11 @@ function lower(node: Node, st: LowerState, depth: number): Sym {
     }
     case "CallExpression": {
       const callee = unwrap(node.callee);
-      if (
-        callee.type === "MemberExpression" &&
-        !callee.computed &&
-        callee.object.type === "Identifier" &&
-        callee.object.name === "Object" &&
-        callee.property.name === "values" &&
-        node.arguments.length === 1
-      ) {
+      const members = objectMembers(node);
+      if (members === "values") {
         return { k: "mem", o: lower(node.arguments[0], st, depth + 1), p: "*" };
       }
+      if (members === "keys") return keysOf(node.arguments[0]);
       return {
         k: "call",
         f: lower(callee, st, depth + 1),
@@ -556,6 +551,181 @@ function patternKey(pattern: Node, name: string): string | undefined {
   return undefined;
 }
 
+/** `Object.keys(x)`, `Object.values(x)` or `Object.entries(x)`: which of the three. */
+function objectMembers(node: Node): string | undefined {
+  const call = unwrap(node);
+  if (call?.type !== "CallExpression" || call.arguments.length !== 1) {
+    return undefined;
+  }
+  const callee = unwrap(call.callee);
+  return callee.type === "MemberExpression" &&
+    !callee.computed &&
+    callee.object.type === "Identifier" &&
+    callee.object.name === "Object" &&
+    /^(?:keys|values|entries)$/.test(callee.property.name)
+    ? callee.property.name
+    : undefined;
+}
+
+/** The expression a name was declared with, when that is in this file: `const x = [...]`. */
+function declared(node: Node): Node {
+  const id = unwrap(node);
+  if (id?.type !== "Identifier") return id;
+  for (let scope = id.parent; scope; scope = scope.parent) {
+    const statements =
+      scope.type === "Program" || scope.type === "BlockStatement"
+        ? scope.body
+        : undefined;
+    for (const raw of statements ?? []) {
+      const statement =
+        raw.type === "ExportNamedDeclaration" && raw.declaration
+          ? raw.declaration
+          : raw;
+      if (statement.type !== "VariableDeclaration") continue;
+      for (const decl of statement.declarations) {
+        if (decl.id.type === "Identifier" && decl.id.name === id.name) {
+          return decl.init && statement.kind === "const"
+            ? unwrap(decl.init)
+            : id;
+        }
+      }
+    }
+  }
+  return id;
+}
+
+/** The property names of an object that is written out in this file. */
+function keysOf(node: Node): Sym {
+  const object = declared(node);
+  if (object?.type !== "ObjectExpression") return DYN;
+  const keys: string[] = [];
+  for (const prop of object.properties) {
+    const key =
+      prop.type === "Property" && !prop.computed
+        ? keyName(prop.key)
+        : undefined;
+    if (key === undefined) return DYN;
+    keys.push(key);
+  }
+  return alt(keys);
+}
+
+/** The position `name` is bound at in `[a, b]`. */
+function patternIndex(pattern: Node, name: string): number | undefined {
+  if (pattern.type !== "ArrayPattern") return undefined;
+  const index = pattern.elements.findIndex(
+    (element: Node) => element?.type === "Identifier" && element.name === name,
+  );
+  return index === -1 ? undefined : index;
+}
+
+/**
+ * What a destructured name stands for when it is taken from the items of `collection`:
+ * `{ id }` is the `id` of each, and `[key, value]` of `Object.entries(x)` its keys and values.
+ */
+function fromItems(
+  collection: Node,
+  pattern: Node,
+  name: string,
+  st: LowerState,
+  depth: number,
+): Sym {
+  const key = patternKey(pattern, name);
+  if (key !== undefined) {
+    return { k: "mem", o: lower(collection, st, depth + 1), p: key };
+  }
+  const index = patternIndex(pattern, name);
+  if (index === undefined || objectMembers(collection) !== "entries")
+    return DYN;
+  const object = unwrap(collection).arguments[0];
+  if (index === 0) return keysOf(object);
+  return index === 1
+    ? { k: "mem", o: lower(object, st, depth + 1), p: "*" }
+    : DYN;
+}
+
+/**
+ * The table of a parameterised test, when `fn` is its callback:
+ * `it.each(table)('name', fn)`, `test.for(table)('name', fn)` or it.each`table`('name', fn).
+ */
+function eachTable(fn: Node): { table: Node; spread: boolean } | undefined {
+  const call = fn.parent;
+  if (call?.type !== "CallExpression" || !call.arguments.includes(fn)) {
+    return undefined;
+  }
+  const outer = unwrap(call.callee);
+  const tag =
+    outer.type === "CallExpression"
+      ? unwrap(outer.callee)
+      : outer.type === "TaggedTemplateExpression"
+        ? unwrap(outer.tag)
+        : undefined;
+  if (tag?.type !== "MemberExpression" || tag.computed) return undefined;
+  const method = tag.property.name;
+  if (method !== "each" && method !== "for") return undefined;
+  if (outer.type === "TaggedTemplateExpression") {
+    return { table: outer, spread: false };
+  }
+  // `each` hands a row that is an array to the callback one item per parameter
+  return outer.arguments.length
+    ? { table: outer.arguments[0], spread: method === "each" }
+    : undefined;
+}
+
+/** What the parameter at `index` of a parameterised test's callback stands for. */
+function fromTable(
+  { table, spread }: { table: Node; spread: boolean },
+  param: Node,
+  index: number,
+  name: string,
+  st: LowerState,
+  depth: number,
+): Sym {
+  const pick = (cells: Sym): Sym => {
+    if (param.type === "Identifier") return cells;
+    const key = patternKey(param, name);
+    return key === undefined ? DYN : { k: "mem", o: cells, p: key };
+  };
+
+  if (table.type === "TaggedTemplateExpression") {
+    // The first line names the columns; every `${...}` after it is one cell
+    if (index !== 0) return DYN;
+    const headers: string[] = (table.quasi.quasis[0]?.value.raw ?? "")
+      .split("|")
+      .map((header: string) => header.trim());
+    const columns: Record<string, Sym> = {};
+    headers.forEach((header, column) => {
+      columns[header] = alt(
+        table.quasi.expressions
+          .filter((_: Node, cell: number) => cell % headers.length === column)
+          .map((cell: Node) => lower(cell, st, depth + 1)),
+      );
+    });
+    return pick({ k: "obj", ps: columns });
+  }
+
+  const rows = declared(table);
+  if (rows?.type !== "ArrayExpression") {
+    // A table from somewhere else: its rows are only safe to read by key
+    return index === 0 && param.type !== "Identifier"
+      ? pick(lower(table, st, depth + 1))
+      : DYN;
+  }
+  const items: Node[] = rows.elements.filter(Boolean).map(unwrap);
+  const tuples = items.every((row) => row.type === "ArrayExpression");
+  if (tuples && spread) {
+    return pick(
+      alt(
+        items.map((row) =>
+          row.elements[index] ? lower(row.elements[index], st, depth + 1) : DYN,
+        ),
+      ),
+    );
+  }
+  if (index !== 0 || tuples) return DYN;
+  return pick(alt(items.map((row) => lower(row, st, depth + 1))));
+}
+
 /** `items.forEach((item) => ...)`: returns `items` when `fn` is that callback. */
 function iteratedReceiver(fn: Node, paramIndex: number): Node | undefined {
   const call = fn.parent;
@@ -636,7 +806,12 @@ function fromParams(
       def = param.right;
       param = param.left;
     }
+    const table = eachTable(fn);
+    if (table) return fromTable(table, param, index, name, st, depth);
     const receiver = iteratedReceiver(fn, index);
+    if (receiver && param.type === "ArrayPattern") {
+      return fromItems(receiver, param, name, st, depth);
+    }
     if (param.type === "Identifier") {
       if (receiver) return lower(receiver, st, depth + 1);
       st.fns.add(fn);
@@ -687,10 +862,7 @@ function lowerIdentifier(id: Node, st: LowerState, depth: number): Sym {
       const target = scope.left.declarations[0].id;
       if (target.type === "Identifier")
         return lower(scope.right, st, depth + 1);
-      const key = patternKey(target, name);
-      return key === undefined
-        ? DYN
-        : { k: "mem", o: lower(scope.right, st, depth + 1), p: key };
+      return fromItems(scope.right, target, name, st, depth);
     } else if (isFunction(scope)) {
       const param = fromParams(scope, name, st, depth);
       if (param !== undefined) return param;
@@ -1017,10 +1189,11 @@ function collectQueries(parsed: Parsed, facts: TestFacts, sink: Sink) {
   const typed = new Set<string>();
   const lookups = new Map<string, number>();
   const queries: { node: Node; start: number; query: Query }[] = [];
+  const flags = { ember: parsed.text.includes("@ember/test-helpers") };
   for (const call of parsed.calls) {
     if (!call.arguments.length) continue;
     const start = startOf(call);
-    for (const query of queriesOf(call))
+    for (const query of queriesOf(call, flags))
       queries.push({ node: call, start, query });
   }
   for (const { node, query } of parsed.held) {

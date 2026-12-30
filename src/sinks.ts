@@ -105,6 +105,33 @@ const BARE: Record<string, string> = {
   element: "s", // Nightwatch
 };
 
+/**
+ * `@ember/test-helpers`: functions called on their own with a selector. Their names are too
+ * plain to trust anywhere else, so they only count in a file that imports the package.
+ */
+const EMBER: Record<string, string> = {
+  click: "s",
+  doubleClick: "s",
+  tap: "s",
+  focus: "s",
+  blur: "s",
+  fillIn: "s",
+  typeIn: "s",
+  select: "s",
+  triggerEvent: "s",
+  triggerKeyEvent: "s",
+  scrollTo: "s",
+  find: "s",
+  findAll: "s",
+  waitFor: "s",
+};
+
+/** What is known about the file a call sits in. */
+export interface FileFlags {
+  /** It imports `@ember/test-helpers`. */
+  ember?: boolean;
+}
+
 /** Methods that take a selector whatever they are called on. */
 const ANYWHERE = new Set([
   // Playwright, Puppeteer
@@ -358,6 +385,65 @@ const CHAINERS: Record<string, string> = {
   match: "s",
 };
 
+/** Matchers that compare a value read off an element. */
+const VALUE_MATCHER = /^(?:toContain|toBe|toEqual|toStrictEqual)$/;
+
+/**
+ * Assertions on a value read off an element, where no matcher names the class:
+ *
+ *   expect(wrapper.classes()).toContain('open')          Vue Test Utils
+ *   expect(wrapper.attributes('name')).toBe('email')
+ *   expect(el.classList).toContain('open')               the DOM, as Angular's specs use it
+ *   expect(el.classList.contains('open')).toBe(true)
+ *   expect(el.getAttribute('name')).toBe('email')
+ *
+ * Only when the matcher hangs straight off `expect()`: after `.not` it asserts an absence.
+ */
+function valueAssertion(name: string, receiver: Node, args: Node[]): Query[] {
+  if (
+    receiver.type !== "CallExpression" ||
+    unwrap(receiver.callee).type !== "Identifier" ||
+    unwrap(receiver.callee).name !== "expect"
+  ) {
+    return [];
+  }
+  const subject = unwrap(receiver.arguments[0]);
+  const called = subject?.type === "CallExpression";
+  const member = called ? unwrap(subject.callee) : subject;
+  if (member?.type !== "MemberExpression" || member.computed) return [];
+  const property: string = member.property.name;
+  const first = args[0];
+  if (!called) {
+    return name === "toContain" &&
+      (property === "classList" || property === "className")
+      ? [{ arg: first, as: "c" }]
+      : [];
+  }
+  const given: Node[] = subject.arguments;
+  if (property === "classes") {
+    return name === "toContain" && !given.length
+      ? [{ arg: first, as: "c" }]
+      : [];
+  }
+  if (property === "attributes" || property === "getAttribute") {
+    return name !== "toContain" && given.length === 1
+      ? [{ arg: first, as: "a", on: given[0] }]
+      : [];
+  }
+  if (property === "contains" && given.length === 1) {
+    const list = unwrap(member.object);
+    const holds = unwrap(first);
+    return list?.type === "MemberExpression" &&
+      !list.computed &&
+      list.property.name === "classList" &&
+      holds?.type === "Literal" &&
+      holds.value === true
+      ? [{ arg: given[0], as: "c" }]
+      : [];
+  }
+  return [];
+}
+
 const stringValue = (node: Node): string | undefined => {
   const inner = unwrap(node);
   return inner?.type === "Literal" && typeof inner.value === "string"
@@ -436,7 +522,7 @@ const TYPING = new Set([
 ]);
 
 /** Queries for text the page shows, and the text a test types. */
-function textQueries(call: Node): Query[] {
+function textQueries(call: Node, flags: FileFlags): Query[] {
   const args: Node[] = call.arguments;
   const callee = unwrap(call.callee);
   const bare = callee.type === "Identifier";
@@ -452,7 +538,15 @@ function textQueries(call: Node): Query[] {
     const accessibleName = option(args[lead + 1], "name");
     return accessibleName ? [textQuery(accessibleName)] : [];
   }
-  if (bare) return [];
+  if (bare) {
+    // fillIn('#email', 'me@example.com'): what is typed is data
+    return flags.ember &&
+      (name === "fillIn" || name === "typeIn") &&
+      args[1] &&
+      isContent(args[1])
+      ? [{ arg: args[1], as: "d" }]
+      : [];
+  }
 
   if (name === "locator" || name === "filter") {
     // Playwright: locator('li', { hasText: 'Milk' }), .filter({ hasText: 'Milk' })
@@ -483,13 +577,17 @@ function textQueries(call: Node): Query[] {
   return [];
 }
 
-function classify(call: Node): Query[] {
+function classify(call: Node, flags: FileFlags): Query[] {
   const args: Node[] = call.arguments;
   const callee = unwrap(call.callee);
   const first = args[0];
 
   if (callee.type === "Identifier") {
-    const as = Object.hasOwn(BARE, callee.name) ? BARE[callee.name] : undefined;
+    const as = Object.hasOwn(BARE, callee.name)
+      ? BARE[callee.name]
+      : flags.ember && Object.hasOwn(EMBER, callee.name)
+        ? EMBER[callee.name]
+        : undefined;
     return as ? [{ arg: first, as }] : [];
   }
   if (callee.type !== "MemberExpression" || callee.computed) return [];
@@ -528,10 +626,26 @@ function classify(call: Node): Query[] {
   }
   if (Object.hasOwn(ASSERTIONS, name)) {
     if (isNegated(receiver)) return [];
-    // toHaveClass('a', 'b') names several classes
-    return args.map((arg) => ({ arg, as: ASSERTIONS[name]! }));
+    // toHaveClass('a', 'b') names several classes; hasClass('a', 'why') one, and a message
+    return (name === "hasClass" ? [first] : args).map((arg) => ({
+      arg,
+      as: ASSERTIONS[name]!,
+    }));
   }
-  if (name === "toHaveAttribute" || name === "withAttribute") {
+  if (VALUE_MATCHER.test(name)) return valueAssertion(name, receiver, args);
+  // qunit-dom: assert.dom('#save').hasClass('primary')
+  if (
+    name === "dom" &&
+    receiver.type === "Identifier" &&
+    receiver.name === "assert"
+  ) {
+    return [{ arg: first, as: "s" }];
+  }
+  if (
+    name === "toHaveAttribute" ||
+    name === "withAttribute" ||
+    name === "hasAttribute"
+  ) {
     return args.length >= 2 && !isNegated(receiver)
       ? [{ arg: args[1], as: "a", on: first }]
       : [];
@@ -648,9 +762,9 @@ export function queryOfProperty(property: Node): Query | undefined {
 }
 
 /** The selectors, ids, class names and text this call passes to a test framework. */
-export function queriesOf(call: Node): Query[] {
+export function queriesOf(call: Node, flags: FileFlags = {}): Query[] {
   if (!call.arguments.length) return [];
-  return [...classify(call), ...textQueries(call)].filter(
+  return [...classify(call, flags), ...textQueries(call, flags)].filter(
     (query) =>
       canBeString(query.arg) &&
       (query.on === undefined || canBeString(query.on)),

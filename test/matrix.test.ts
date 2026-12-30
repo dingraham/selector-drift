@@ -590,7 +590,6 @@ describe('app', () => {
     expect(wrapper.find('[data-testid="row-3"]').exists()).toBe(true)
     expect(wrapper.get('#main').isVisible()).toBe(true)
     expect(wrapper.get('.card').classes()).toContain('is-open')
-    expect(wrapper.findAll('.is-open')).toHaveLength(1)
     await wrapper.get('input[name="email"]').setValue('me@example.com')
   })
 
@@ -645,6 +644,39 @@ describe('App', () => {
 })
 `,
   },
+  "ember-qunit": {
+    detected: "ember-qunit",
+    dependencies: ["ember-qunit", "@ember/test-helpers", "qunit-dom"],
+    file: "tests/acceptance/app-test.js",
+    only: "ember",
+    // Text is asserted with hasText(), not queried
+    without: PRESENT.concat(DRIFTED).filter(isText),
+    code: `
+import { module, test } from 'qunit'
+import { click, fillIn, find, visit } from '@ember/test-helpers'
+import { setupApplicationTest } from 'my-app/tests/helpers'
+
+module('Acceptance | app', function (hooks) {
+  setupApplicationTest(hooks)
+
+  test('finds what is there', async function (assert) {
+    await visit('/')
+    await click('[data-testid="save"]')
+    assert.dom('[data-testid="row-3"]').exists()
+    assert.dom('#main').isVisible()
+    assert.dom('.card').hasClass('is-open')
+    await fillIn('input[name="email"]', 'me@example.com')
+  })
+
+  test('reports what is not', async function (assert) {
+    await click('[data-testid="saev"]')
+    assert.dom('#mian').exists()
+    assert.ok(find('.crad'))
+    await fillIn('input[name="emial"]', 'me@example.com')
+  })
+})
+`,
+  },
 };
 
 const manifest = (dependencies: string[]) =>
@@ -686,7 +718,11 @@ describe("each test framework reads every kind of selector", () => {
   // A page that renders nothing: whatever the test selects has to come back as missing
   const blank: Frontend = {
     dependencies: [],
-    files: { "src/blank.ts": "export const nothing = null;\n" },
+    files: {
+      "src/blank.ts": "export const nothing = null;\n",
+      // Where Ember keeps its source
+      "app/blank.ts": "export const nothing = null;\n",
+    },
   };
 
   for (const [name, tester] of Object.entries(TESTERS)) {

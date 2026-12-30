@@ -301,15 +301,22 @@ export class Corpus {
 
   /** The closest attribute value actually present in source, for "did you mean". */
   suggest(selector: string): { value: string; location: Location } | undefined {
+    // `[data-test-save]` is the pattern `data-test-save=*`: what can be misspelt is its name
+    const name = NAME_ONLY.exec(selector)?.[1];
+    if (name) return this.suggestNamed(name);
     if (selector.includes(WILD)) return undefined;
     const prefix = prefixOf(selector);
     const marked = prefix !== "";
-    const limit = Math.max(2, Math.floor((selector.length - prefix.length) / 3));
+    const limit = Math.max(
+      2,
+      Math.floor((selector.length - prefix.length) / 3),
+    );
     let best: { value: string; distance: number } | undefined;
     for (const candidate of this.exact.keys()) {
       if (Math.abs(candidate.length - selector.length) > limit) continue;
       // Only something of the same kind is worth suggesting
-      if (marked ? !candidate.startsWith(prefix) : isMarked(candidate)) continue;
+      if (marked ? !candidate.startsWith(prefix) : isMarked(candidate))
+        continue;
       const distance = editDistance(
         selector,
         candidate,
@@ -321,7 +328,39 @@ export class Corpus {
     }
     return best && { value: best.value, location: this.exact.get(best.value)! };
   }
+
+  /** The closest name among the attributes whose name is the test id. */
+  private suggestNamed(
+    name: string,
+  ): { value: string; location: Location } | undefined {
+    // What `data-test-` and `=` add to every name says nothing about how alike two are
+    const limit = Math.max(2, Math.ceil((name.length - 11) / 3));
+    let best:
+      { value: string; distance: number; location: Location } | undefined;
+    const consider = (candidate: string, location: Location) => {
+      if (!candidate.startsWith("data-test-")) return;
+      const end = candidate.indexOf("=");
+      if (end === -1) return;
+      const other = candidate.slice(0, end + 1);
+      if (Math.abs(other.length - name.length) > limit) return;
+      const distance = editDistance(
+        name,
+        other,
+        best ? best.distance - 1 : limit,
+      );
+      if (distance !== undefined && (!best || distance < best.distance)) {
+        best = { value: other, distance, location };
+      }
+    };
+    for (const [value, location] of this.exact) consider(value, location);
+    for (const [pattern, location] of this.patternLocations) {
+      consider(pattern, location);
+    }
+    return best && { value: best.value, location: best.location };
+  }
 }
+
+const NAME_ONLY = new RegExp(`^(data-test-[^=${WILD}]+=)${WILD}$`);
 
 /** Levenshtein distance, or undefined once it's certain to exceed `max`. */
 export function editDistance(

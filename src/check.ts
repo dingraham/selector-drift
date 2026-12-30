@@ -141,6 +141,26 @@ interface Parser {
 }
 
 const isScript = (file: string) => /\.[cm]?[jt]sx?$/.test(file);
+/** Ember's template-tag files: a script with `<template>` blocks in it. */
+const isTemplateTag = (file: string) => /\.g[jt]s$/.test(file);
+
+/**
+ * Makes a template-tag file parse as a script, keeping every offset where it was: a
+ * `<template>` used as a value becomes a string of the same length, and one that stands on
+ * its own in a class or a module becomes blank.
+ */
+function withoutTemplates(text: string): string {
+  return text.replace(
+    /<template>[\s\S]*?<\/template>/g,
+    (block, offset: number) => {
+      const blank = block.replace(/[^\n]/g, " ");
+      const before = text.slice(0, offset).trimEnd().slice(-1);
+      return before === "" || before === "{" || before === "}" || before === ";"
+        ? blank
+        : `\`${blank.slice(1, -1)}\``;
+    },
+  );
+}
 const isStylesheet = (file: string) =>
   /\.(?:css|scss|sass|less|styl|pcss)$/.test(file);
 
@@ -171,7 +191,7 @@ const sameAnswers = (
 };
 
 const languageOf = (file: string) =>
-  /\.[cm]?ts$/.test(file) ? "ts" : file.endsWith(".tsx") ? "tsx" : "jsx";
+  /\.(?:[cm]?|g)ts$/.test(file) ? "ts" : file.endsWith(".tsx") ? "tsx" : "jsx";
 
 const globToSelectorRegex = (glob: string) =>
   new RegExp(
@@ -227,7 +247,7 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
       options: kindOptions,
       style,
       markup: !style && !isScript(file),
-      pug: /\.(?:pug|jade)$/.test(file),
+      pug: /\.(?:pug|jade|haml|slim)$/.test(file),
     };
   };
 
@@ -253,9 +273,11 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
   const parse = async (entry: FileEntry): Promise<Parsed> => {
     parser ??= (await import("oxc-parser")) as unknown as Parser;
     const text = readFileSync(entry.abs, "utf8");
-    const { program } = parser.parseSync(entry.rel, text, {
-      lang: languageOf(entry.rel),
-    });
+    const { program } = parser.parseSync(
+      entry.rel,
+      isTemplateTag(entry.rel) ? withoutTemplates(text) : text,
+      { lang: languageOf(entry.rel) },
+    );
     return prepare(program, text);
   };
 
@@ -302,7 +324,7 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
     tick();
     let fileFacts = cache.getTest(entry);
     if (!fileFacts) {
-      if (isScript(entry.rel)) {
+      if (isScript(entry.rel) || isTemplateTag(entry.rel)) {
         const file = await parse(entry);
         parsed.set(entry.rel, file);
         fileFacts = analyze(file, css);
@@ -331,7 +353,11 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
         }
       } else {
         // Java, Python, C# and friends: read selectors straight from the text
-        fileFacts = analyzeText(readFileSync(entry.abs, "utf8"), text);
+        fileFacts = analyzeText(
+          readFileSync(entry.abs, "utf8"),
+          text,
+          entry.rel,
+        );
       }
       cache.setTest(entry, fileFacts);
     }
@@ -530,7 +556,7 @@ export async function check(options: CheckOptions = {}): Promise<CheckResult> {
           .unused(askedLiterals, askedWildcards)
           .map((attribute) => ({
             ...attribute,
-            value: display(attribute.value),
+            value: show(attribute.value),
           }))
           .filter(
             (attribute) =>

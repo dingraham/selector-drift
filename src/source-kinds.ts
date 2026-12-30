@@ -328,7 +328,7 @@ const HOST_ID = /\bhost\s*:\s*\{[^{}]*?\bid['"]?\s*:\s*(?=['"`])/g;
 const PUG_BLOCK =
   /<template\b[^>]*\blang=["'](?:pug|jade)["'][^>]*>([\s\S]*?)<\/template>/g;
 /** Pug writes ids and classes onto the tag: `form#login.card.is-open`. */
-const PUG_TAG = /^[ \t]*(?:[A-Za-z][\w-]*)?((?:[.#][A-Za-z_-][\w-]*)+)/gm;
+const PUG_TAG = /^[ \t]*(?:%?[A-Za-z][\w-]*)?((?:[.#][A-Za-z_-][\w-]*)+)/gm;
 /** Form libraries that put a `name` on the field they register. */
 const REGISTERED = /(?:register|useField|useController)\(\s*(?=['"`])/g;
 const UNQUOTED = /[^\s"'=<>`{}]+/y;
@@ -543,6 +543,206 @@ function attributes(
   }
 }
 
+/** Index of the `,` or the closing bracket that ends the expression starting at `start`. */
+function valueEnd(text: string, start: number, end: number): number {
+  let depth = 0;
+  for (let i = start; i < end; i++) {
+    const ch = text[i]!;
+    if (ch === '"' || ch === "'" || ch === "`") {
+      i = skipString(text, i) - 1;
+    } else if (ch === "(" || ch === "[" || ch === "{") {
+      depth++;
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      if (depth-- === 0) return i;
+    } else if (ch === "," && depth === 0) {
+      return i;
+    }
+  }
+  return end;
+}
+
+/** The `key: value` pairs of the object literal that opens at `open`, values as written. */
+function entries(text: string, open: number): [string, string][] {
+  const pairs: [string, string][] = [];
+  const end = closing(text, open);
+  if (end === -1) return pairs;
+  const last = end - 1;
+  let i = open + 1;
+  while (i < last) {
+    const ch = text[i]!;
+    if (ch === "," || isSpaceCode(text.charCodeAt(i))) {
+      i++;
+      continue;
+    }
+    let key: string | undefined;
+    let after = i;
+    if (ch === '"' || ch === "'") {
+      after = skipString(text, i);
+      key = text.slice(i + 1, after - 1);
+    } else {
+      key = /^[A-Za-z_$][\w$]*/.exec(text.slice(i, i + 80))?.[0];
+      if (key) after = i + key.length;
+    }
+    if (key === undefined) {
+      i = valueEnd(text, i, last) + 1; // a spread or a computed key
+      continue;
+    }
+    while (after < last && isSpaceCode(text.charCodeAt(after))) after++;
+    if (text[after] === ":") {
+      const stop = valueEnd(text, after + 1, last);
+      pairs.push([key, text.slice(after + 1, stop).trim()]);
+      i = stop + 1;
+    } else {
+      // `{ id }` is `{ id: id }`; anything else is a method
+      if (after >= last || text[after] === ",") pairs.push([key, key]);
+      i = valueEnd(text, after, last) + 1;
+    }
+  }
+  return pairs;
+}
+
+/** Calls that take the attributes of an element as an object. */
+const ATTRIBUTE_CALL =
+  /(?:\bcreateElement|\bh|\b_?jsxs?|\bjsxDEV|\.attr|\.prop|\bObject\.assign|(?:\$|\bjQuery)(?=\(\s*['"`]<))\s*\(/g;
+const ATTRIBUTE_HINT =
+  /createElement|\bh\(|jsxs?\(|jsxDEV\(|\.attr\(|\.prop\(|Object\.assign\(|(?:\$|jQuery)\(\s*['"`]</;
+/** `{...props}` on a tag. */
+const SPREAD = /\{\s*\.\.\.\s*([A-Za-z_$][\w$]*)\s*\}/g;
+/** Vue's `v-bind="props"` and `v-bind="{ id: 'main' }"`. */
+const BOUND_OBJECT = /\bv-bind\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+/** Svelte and Astro: `{id}` on a tag is `id={id}`. */
+const SHORTHAND = /\{(id|name)\}/g;
+/** Words after which `{` opens an object, not an attribute. */
+const NOT_A_TAG =
+  /\b(?:return|typeof|case|in|of|yield|await|default|throw|new|void|delete|do|else)$/;
+/** Where Vue 2's render functions keep the attributes. */
+const NESTED_ATTRIBUTES = /^(?:attrs|props|domProps)$/;
+const PLAIN_STRING = /^(['"])([^'"\\\n]*)\1$/;
+
+/**
+ * Attributes handed over as an object instead of written on a tag:
+ *
+ *   createElement('div', { id: 'main' })   h('div', { class: 'card' })   $el.attr({ id: 'a' })
+ *   <input {...field} />, with `const field = { id: 'email', name: 'email' }` above
+ *   v-bind="{ id: 'main' }"   <input {id} />
+ */
+function objects(
+  text: string,
+  options: KindOptions,
+  markup: boolean,
+  evaluate: Evaluate,
+  emit: KindEmit,
+) {
+  const prefixes = new Map(options.names);
+  const read = (
+    source: string,
+    open: number,
+    offset: number,
+    nested = false,
+  ) => {
+    for (const [key, value] of entries(source, open)) {
+      const lower = key.toLowerCase();
+      if (lower === "class" || lower === "classname") {
+        if (options.classes) {
+          classesIn(value, (token) => emit.add(CLASS + token, offset));
+        }
+        continue;
+      }
+      const isId = lower === "id" || lower === "for" || lower === "htmlfor";
+      const prefix = isId
+        ? options.ids
+          ? ID
+          : undefined
+        : prefixes.get(lower);
+      if (prefix === undefined) {
+        if (!nested && NESTED_ATTRIBUTES.test(key) && value[0] === "{") {
+          read(value, 0, offset, true);
+        }
+        continue;
+      }
+      const plain = PLAIN_STRING.exec(value);
+      for (const result of plain ? [plain[2]!] : evaluate(value)) {
+        if (result && !isPureWildcard(result) && !/\s/.test(result)) {
+          emit.add(prefix + result, offset);
+        }
+      }
+    }
+  };
+  /** Reads the object a name was declared as: `const field = { ... }`. */
+  const readDeclared = (name: string, offset: number) => {
+    const id = name.replace(/\$/g, "\\$");
+    const declared = new RegExp(
+      `\\b(?:const|let|var)\\s+${id}\\s*(?::[^=;\\n]+)?=\\s*` +
+        // ...possibly wrapped: reactive({ ... }), computed(() => ({ ... }))
+        `(?:[\\w$.]+\\(\\s*)?(?:\\(\\s*\\)\\s*=>\\s*\\(?\\s*)?(?=\\{)`,
+    ).exec(text);
+    if (declared) read(text, declared.index + declared[0].length, offset);
+  };
+
+  if (ATTRIBUTE_HINT.test(text)) {
+    for (const match of text.matchAll(ATTRIBUTE_CALL)) {
+      const before = text.charCodeAt(match.index - 1);
+      // `h(` is Vue's and Preact's; `this.h(` and `graph(` are something else
+      if (match[0][0] === "h" && (before === 46 || before === 36)) continue;
+      const paren = match.index + match[0].length - 1;
+      const end = closing(text, paren);
+      if (end === -1) continue;
+      // The tag or the target comes first, the attributes right after
+      let at = paren + 1;
+      for (let argument = 0; argument < 3 && at < end - 1; argument++) {
+        while (isSpaceCode(text.charCodeAt(at))) at++;
+        if (text[at] === "{") read(text, at, match.index);
+        at = valueEnd(text, at, end - 1) + 1;
+      }
+    }
+  }
+  if (text.includes("...")) {
+    for (const match of text.matchAll(SPREAD)) {
+      let i = match.index - 1;
+      while (i >= 0 && isSpaceCode(text.charCodeAt(i))) i--;
+      const code = text.charCodeAt(i);
+      // On a tag, what comes before is the tag's name or the end of another attribute
+      const onTag =
+        code === 34 ||
+        code === 39 ||
+        code === 125 ||
+        ((isWordCode(code) || code === 45) &&
+          !NOT_A_TAG.test(text.slice(Math.max(0, i - 10), i + 1)));
+      if (onTag) readDeclared(match[1]!, match.index);
+    }
+  }
+  if (text.includes("v-bind=") || text.includes("v-bind =")) {
+    for (const match of text.matchAll(BOUND_OBJECT)) {
+      const value = (match[1] ?? match[2] ?? "").trim();
+      if (value[0] === "{") read(value, 0, match.index);
+      else if (/^[A-Za-z_$][\w$]*$/.test(value))
+        readDeclared(value, match.index);
+    }
+  }
+  if (markup && (text.includes("{id}") || text.includes("{name}"))) {
+    for (const match of text.matchAll(SHORTHAND)) {
+      const prefix =
+        match[1] === "id"
+          ? options.ids
+            ? ID
+            : undefined
+          : prefixes.get("name");
+      // Between a `<` and its `>`: an attribute, not text
+      if (
+        prefix === undefined ||
+        text.lastIndexOf("<", match.index) < text.lastIndexOf(">", match.index)
+      ) {
+        continue;
+      }
+      for (const result of evaluate(match[1]!)) {
+        if (result && !isPureWildcard(result) && !/\s/.test(result)) {
+          emit.add(prefix + result, match.index);
+        }
+      }
+    }
+  }
+}
+
 /** The ways of naming a class that have no `=` in them. */
 function classes(text: string, emit: KindEmit) {
   const add = (offset: number) => (token: string) =>
@@ -630,6 +830,7 @@ export function extractKinds(
   }
   attributes(text, options, file.markup, evaluate, emit);
   if (options.classes && CLASS_HINT.test(text)) classes(text, emit);
+  objects(text, options, file.markup, evaluate, emit);
 
   const literalAt = (offset: number) => {
     const literal = readString(text, offset);

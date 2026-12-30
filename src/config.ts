@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { globBase } from "./files.js";
@@ -146,6 +146,8 @@ const LOCALE_DIRS = [
   "translations",
   "public/locales",
   "static/locales",
+  "config/locales",
+  "resources/lang",
 ];
 
 /** The same directories as `globs`, for files with other extensions. */
@@ -251,6 +253,12 @@ const TEST_PRESETS: Preset[] = [
     globs: COMPONENT_TESTS,
   },
   {
+    // Ember's own tests: @ember/test-helpers and qunit-dom, in scripts or template-tag files
+    name: "ember-qunit",
+    dependency: ["ember-qunit", "ember-mocha", "@ember/test-helpers"],
+    globs: [`tests/**/*.{gjs,gts,${EXTENSIONS}}`],
+  },
+  {
     name: "detox",
     dependency: ["detox"],
     globs: inDirs(["e2e"], SCRIPT),
@@ -341,13 +349,29 @@ const SOURCE_PRESETS: Preset[] = [
   {
     name: "ember",
     dependency: ["ember-source"],
-    globs: [`app/**/*.{hbs,gjs,gts,html,${EXTENSIONS}}`],
+    globs: inDirs(["app", "addon"], `{hbs,gjs,gts,html,${EXTENSIONS}}`),
   },
 ];
 
-const FALLBACK_TESTS = inDirs(["cypress", "e2e", "tests", "test"], SCRIPT);
+/**
+ * Where to look when `package.json` names no framework we know, which is also the case for a
+ * project that isn't JavaScript at all.
+ */
+const FALLBACK_TESTS = [
+  ...inDirs(["cypress", "e2e", "tests", "test"], SCRIPT),
+  // Suites in other languages: pytest, JUnit, NUnit, RSpec, Cucumber
+  ...inDirs(["e2e", "tests", "test", "spec", "features"], "{py,java,kt,cs,rb}"),
+  "src/test/**/*.{java,kt,groovy,scala}",
+];
 const FALLBACK_SOURCE = [
-  `src/**/*.{vue,svelte,astro,html,htm,hbs,ejs,pug,${EXTENSIONS}}`,
+  `src/**/*.{vue,svelte,astro,html,htm,hbs,ejs,pug,jsp,${EXTENSIONS}}`,
+  // Pages rendered on the server: Django and Flask, Rails, Laravel, ASP.NET
+  "templates/**/*.{html,htm,jinja,jinja2,j2,twig}",
+  "app/views/**/*.{erb,haml,slim,html}",
+  "resources/views/**/*.{php,html,twig}",
+  "Views/**/*.{cshtml,razor}",
+  "Pages/**/*.{cshtml,razor}",
+  "Components/**/*.razor",
 ];
 
 /**
@@ -428,6 +452,82 @@ function readCypressSpecPatterns(cwd: string): string[] {
     }
   }
   return globs;
+}
+
+/** Where setup files sit when no config names them. */
+const SETUP_DIRS = [
+  "",
+  "src",
+  "test",
+  "tests",
+  "e2e",
+  "src/test",
+  "config",
+  "playwright",
+  // Everything in Cypress's support folder is loaded before the specs
+  "cypress/support",
+];
+const SETUP_FILE = /setup|conftest/i;
+const SETUP_KEYS =
+  /\b(?:setupFilesAfterEnv|setupFiles|globalSetup)['"]?\s*:\s*(\[[^\]]*\]|(['"`])[^'"`\n]+\2)/g;
+/**
+ * Testing Library's `configure({ testIdAttribute: 'data-x' })`, and the call Playwright's
+ * library API has for the same thing, in JavaScript and in Python.
+ */
+const DECLARED_ATTRIBUTE =
+  /\btestIdAttribute\s*:\s*(['"`])([\w:-]+)\1|\b(?:setTestIdAttribute|set_test_id_attribute)\(\s*(['"`])([\w:-]+)\3/g;
+
+/**
+ * Test-id attributes that are set by a call instead of in a config file. The call lives in a
+ * setup file, which is found through the Jest or Vitest config, or by its name.
+ */
+function readSetupAttributes(
+  cwd: string,
+  configs: (string | undefined)[],
+): string[] {
+  const files = new Set<string>();
+  for (const text of configs) {
+    if (!text?.includes("etup")) continue;
+    for (const match of text.matchAll(SETUP_KEYS)) {
+      for (const quoted of match[1]!.matchAll(/(['"`])([^'"`\n]+)\1/g)) {
+        const file = path.resolve(cwd, quoted[2]!.replace(/^<rootDir>\/?/, ""));
+        // A module path may leave the extension out
+        for (const extension of ["", ".ts", ".js", ".tsx", ".jsx", ".mjs"]) {
+          files.add(file + extension);
+        }
+      }
+    }
+  }
+  for (const dir of SETUP_DIRS) {
+    let names: string[];
+    try {
+      names = readdirSync(path.join(cwd, dir));
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      if (
+        /\.(?:[cm]?[jt]sx?|py)$/.test(name) &&
+        (dir === "cypress/support" || SETUP_FILE.test(name))
+      ) {
+        files.add(path.join(cwd, dir, name));
+      }
+    }
+  }
+  const attributes: string[] = [];
+  for (const file of files) {
+    let text: string;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    if (!/testIdAttribute|test_id_attribute/i.test(text)) continue;
+    for (const match of text.matchAll(DECLARED_ATTRIBUTE)) {
+      attributes.push(match[2] ?? match[4]!);
+    }
+  }
+  return attributes;
 }
 
 function readPackage(cwd: string): Record<string, unknown> | undefined {
@@ -546,12 +646,29 @@ export async function loadConfig(
       )
     : [];
 
+  const runsJavaScript = [...dependencies].some((name) =>
+    /^(?:jest|vitest|cypress|playwright|@playwright\/test)$|^@testing-library\//.test(
+      name,
+    ),
+  );
   const attributes = config.attributes ?? [
     ...new Set([
       ...DEFAULT_ATTRIBUTES,
       // `testIdAttribute` decides what getByTestId() selects on
       ...playwrightConfig.testIdAttributes,
       ...vitestAttributes,
+      ...readSetupAttributes(
+        cwd,
+        runsJavaScript
+          ? [
+              readToolConfig(cwd, "jest.config"),
+              readToolConfig(cwd, "vitest.config"),
+              readToolConfig(cwd, "vite.config"),
+              readToolConfig(cwd, "playwright.config"),
+              pkg?.jest ? JSON.stringify(pkg.jest) : undefined,
+            ]
+          : [],
+      ),
     ]),
   ];
   if (

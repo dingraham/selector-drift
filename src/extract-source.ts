@@ -11,7 +11,7 @@
  */
 import { camelCase, namesPattern } from "./css.js";
 import { IGNORE_MARKER } from "./extract-tests.js";
-import { bare } from "./kinds.js";
+import { NAMED, bare } from "./kinds.js";
 import { extractKinds, fillHoles, type KindOptions } from "./source-kinds.js";
 import { WILD, collapse, isPureWildcard } from "./sym.js";
 
@@ -53,6 +53,10 @@ export interface SourceMatchers {
   angularBound: RegExp;
   angularStatic: RegExp;
   hostBinding: RegExp;
+  /** `setAttribute('data-test', ...)` and `dataset.test = ...`. */
+  setAttribute: RegExp;
+  /** The configured attribute names, in lower case. */
+  configured: Set<string>;
 }
 
 /** Evaluates a bound-attribute expression to the patterns it can produce. */
@@ -77,10 +81,15 @@ export function sourceMatchers(attributes: string[]): SourceMatchers {
     camel.push("testId", "testID");
   }
   const names = namesPattern(attributes);
+  // `data-test-id` is `dataset.testId`
+  const dataset = attributes
+    .filter((attr) => attr.startsWith("data-"))
+    .map((attr) => camelCase(attr.slice(5)));
   const all = namesPattern([...new Set([...attributes, ...camel])]);
   const bare = namesPattern([...new Set(camel)]);
   const quoted = namesPattern([...new Set([...attributes, ...camel])]);
   return {
+    configured: new Set(attributes.map((name) => name.toLowerCase())),
     // data-test="value"
     staticAttr: new RegExp(
       `(?<![\\w:@#.\\-\\[$])(?:${all})\\s*=\\s*(?:"([^"\\n]*)"|'([^'\\n]*)')`,
@@ -107,6 +116,15 @@ export function sourceMatchers(attributes: string[]): SourceMatchers {
     // Angular: attr.data-test="row-{{ id }}"
     angularStatic: new RegExp(
       `(?<![\\w\\[])attr\\.(?:${names})\\s*=\\s*(?:"([^"\\n]*)"|'([^'\\n]*)')`,
+      "g",
+    ),
+    // The DOM, jQuery and D3: el.setAttribute('data-test', 'save'), $(el).attr('data-test',
+    // 'save'), el.dataset.test = 'save'
+    setAttribute: new RegExp(
+      `(?:setAttribute|\\.attr|\\.prop)\\(\\s*(['"])(?:${names})\\1\\s*,\\s*(?=['"\`])` +
+        (dataset.length
+          ? `|\\.dataset\\.(?:${namesPattern(dataset)})\\s*=\\s*(?=['"\`])`
+          : ""),
       "g",
     ),
     // Angular: @HostBinding('attr.data-test') testId = 'value'
@@ -198,6 +216,70 @@ function stringConstants(
     );
   }
   return constants;
+}
+
+const isAttributeNameCode = (code: number) =>
+  (code >= 97 && code <= 122) || // a-z
+  (code >= 65 && code <= 90) || // A-Z
+  (code >= 48 && code <= 57) || // 0-9
+  code === 45 || // -
+  code === 95; // _
+const isSpace = (code: number) =>
+  code === 32 || code === 9 || code === 10 || code === 13;
+
+/**
+ * Attributes whose name is the test id: `<button data-test-save>`, `data-test-item={{@id}}`.
+ * Each is reported as `name=value`, in the notation `NAMED` in kinds.ts describes.
+ */
+function namedAttributes(
+  text: string,
+  configured: Set<string>,
+  evaluate: ExpressionEvaluator,
+  add: (value: string, offset: number) => void,
+) {
+  for (
+    let at = text.indexOf(NAMED);
+    at !== -1;
+    at = text.indexOf(NAMED, at + NAMED.length)
+  ) {
+    // On a tag an attribute follows whitespace; `:data-test-x` is Vue binding one
+    const bound = text.charCodeAt(at - 1) === 58;
+    if (!isSpace(text.charCodeAt(at - (bound ? 2 : 1)))) continue;
+    let end = at + NAMED.length;
+    while (isAttributeNameCode(text.charCodeAt(end))) end++;
+    const name = text.slice(at, end);
+    if (name.length === NAMED.length || configured.has(name.toLowerCase())) {
+      continue;
+    }
+    if (text[end] !== "=") {
+      // Something else that happens to follow the name: prose, not markup
+      const next = text.charCodeAt(end);
+      if (!bound && (isSpace(next) || next === 62 || next === 47)) {
+        add(`${name}=`, at);
+      }
+      continue;
+    }
+    const open = text[end + 1];
+    if (open === '"' || open === "'") {
+      const close = text.indexOf(open, end + 2);
+      if (close === -1) continue;
+      const value = text.slice(end + 2, close);
+      if (value.includes("\n")) continue;
+      if (bound)
+        for (const result of evaluate(value)) add(`${name}=${result}`, at);
+      else add(`${name}=${value}`, at);
+    } else if (open === "{" && text[end + 2] !== "{") {
+      // JSX, Svelte and Astro: data-test-item={id}
+      const expression = readBraces(text, end + 1);
+      if (expression === undefined) continue;
+      for (const result of evaluate(expression)) add(`${name}=${result}`, at);
+    } else if (open === "{" || open === "$") {
+      add(`${name}=${WILD}`, at); // Handlebars {{...}}, Lit ${...}
+    } else {
+      const value = /^[^\s"'=<>`{}]+/.exec(text.slice(end + 1, end + 200))?.[0];
+      if (value) add(`${name}=${value}`, at);
+    }
+  }
 }
 
 /** Reads the `{ ... }` of a JSX attribute starting at the opening brace. */
@@ -321,6 +403,16 @@ export function extractSource(
   for (const match of text.matchAll(matchers.objectKey)) {
     const literal = readLiteral(text, match.index + match[0].length);
     if (literal) addAttribute(literal.value, match.index);
+  }
+  if (/setAttribute\(|\.attr\(|\.prop\(|\.dataset\./.test(text)) {
+    for (const match of text.matchAll(matchers.setAttribute)) {
+      const literal = readLiteral(text, match.index + match[0].length);
+      if (literal) addAttribute(literal.value, match.index);
+    }
+  }
+
+  if (text.includes(NAMED)) {
+    namedAttributes(text, matchers.configured, evaluate, addAttribute);
   }
 
   for (const match of text.matchAll(/(['"])([A-Za-z0-9][\w-]{0,79})\1/g)) {
