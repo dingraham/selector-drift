@@ -382,11 +382,11 @@ Cypress.Commands.add("getBySel", (name) => cy.get(`[data-test=${name}]`));
 Imports are followed to the file they name, `require` included: relative paths, `paths` and
 `baseUrl` from `tsconfig.json` or `jsconfig.json`, the `@/` and `~/` conventions, and packages of
 the same workspace. A helper, page object or constants file kept outside your test folders is read
-all the same.
+all the same. In one of your [source](#source) files, only constants are followed.
 
 [`--verbose`](#cli-verbose) lists every skipped selector. A helper that can't be detected, such as
-one from an npm package, goes under [`helpers`](#helpers). A function that changes the value on
-the way, such as lower-casing it, goes under [`transforms`](#transforms).
+one from an npm package or a source file, goes under [`helpers`](#helpers). A function that
+changes the value on the way, such as lower-casing it, goes under [`transforms`](#transforms).
 
 ### In source
 
@@ -463,8 +463,8 @@ five:
 | A Jest, Vitest or Cypress setup file | [`configure({ testIdAttribute: 'data-pw' })`][tl-configure]              |
 | `vitest.config` (browser mode)       | [`browser: { locators: { testIdAttribute: 'data-pw' } }`][vitest-testid] |
 
-A setup file is one your Jest, Vitest or Playwright config names, a file with `setup` in its name,
-or anything in `cypress/support/`.
+A setup file is one your Jest, Vitest or Playwright config names, a file with `setup` in its name
+at the root or in a folder such as `src/` or `tests/`, or anything in `cypress/support/`.
 
 Any other attribute goes under [`attributes`](#attributes).
 
@@ -497,7 +497,7 @@ that name.
 ### Text
 
 Text is searched for across your source and translation files (`locales/`, `i18n/`, `messages/`,
-`config/locales/` and the like). It warns by default because text also comes from an API, and a
+`translations/` and the like). It warns by default because text also comes from an API, and a
 warning there is not drift.
 
 Text a test types in, mocks or renders itself is left out, and so is text in an assertion such as
